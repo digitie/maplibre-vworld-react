@@ -12,7 +12,7 @@ import {
   VWORLD_MAP_ERROR_CODES,
   isWebGL2Supported,
 } from '../dist/index.js';
-import { classifyMapInitError, isStyleLoadFailure } from '../dist/mapErrorState.js';
+import { classifyMapInitError, isStyleLoadFailure, startVisibleDeadline } from '../dist/mapErrorState.js';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { act, create } = TestRenderer;
@@ -157,6 +157,19 @@ test('webgl-unsupported: 사전 확인에서 걸러 MapLibre를 만들지 않는
   assert.equal(rec.last().code, 'webgl-unsupported');
   assert.equal(rec.last().retryable, false);
   assert.equal(instances.length, 0);
+  // 재시도 불가 코드의 retry는 no-op(자동 재시도 루프 방지).
+  const before = rec.calls.length;
+  await act(async () => rec.last().retry());
+  assert.equal(rec.calls.length, before);
+  assert.equal(errorBox()[0].props['data-vworld-map-error'], 'webgl-unsupported');
+});
+
+test('errorFallback={null}은 꺼짐과 같다(사전 확인·분류 없음)', async () => {
+  stubNoWebGL();
+  await render({ apiKey: 'KEY', errorFallback: null, loadTimeoutMs: 5 });
+  assert.equal(instances.length, 1);
+  await act(async () => sleep(20));
+  assert.equal(instances[0].removed, false);
 });
 
 test('webgl 사전 확인은 errorFallback이 있을 때만(옛 소비자 jsdom 대역 보호)', async () => {
@@ -289,4 +302,131 @@ test('loadingSkeleton은 errorFallback 유무와 무관하게 load 전까지 보
   assert.match(texts(), /skeleton/);
   await act(async () => instances[0].finishLoad());
   assert.match(texts(), /child/);
+});
+
+test('startVisibleDeadline: 숨은 동안 시계를 멈추고, 취소하면 타이머·리스너를 남기지 않는다', async () => {
+  const listeners = new Set();
+  const doc = {
+    hidden: true,
+    addEventListener: (t, fn) => { if (t === 'visibilitychange') listeners.add(fn); },
+    removeEventListener: (t, fn) => { if (t === 'visibilitychange') listeners.delete(fn); },
+  };
+  let fired = 0;
+  startVisibleDeadline(15, doc, () => { fired += 1; });
+  await sleep(40);
+  assert.equal(fired, 0, '숨은 탭에서는 시간이 흐르지 않는다');
+  doc.hidden = false;
+  for (const fn of [...listeners]) fn();
+  await sleep(40);
+  assert.equal(fired, 1);
+  assert.equal(listeners.size, 0);
+
+  const cancel = startVisibleDeadline(15, { ...doc, hidden: false }, () => { fired += 1; });
+  cancel();
+  await sleep(40);
+  assert.equal(fired, 1);
+  assert.equal(listeners.size, 0);
+});
+
+test('style.load 뒤에는 타일이 느려도 load-timeout이 나지 않는다', async () => {
+  const rec = recorder();
+  await render({ apiKey: 'KEY', errorFallback: rec.fn, loadTimeoutMs: 15 });
+  await act(async () => instances[0].finishStyle());
+  await act(async () => sleep(40));
+  assert.equal(rec.calls.length, 0);
+  assert.equal(instances[0].removed, false);
+});
+
+test('시한 타이머는 unmount에서 해제된다(살아 있는 타이머 0)', async () => {
+  const live = new Set();
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    const id = realSet(() => { live.delete(id); fn(...rest); }, ms);
+    if (ms === 777) live.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { live.delete(id); realClear(id); };
+  try {
+    const rec = recorder();
+    await render({ apiKey: 'KEY', errorFallback: rec.fn, loadTimeoutMs: 777 });
+    assert.equal(live.size, 1);
+    await act(async () => renderer.unmount());
+    renderer = undefined;
+    assert.equal(live.size, 0);
+    assert.equal(instances[0].removed, true);
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+});
+
+test('실패 기록 뒤 도착한 load는 무시한다(onLoad·자식 없음)', async () => {
+  const rec = recorder();
+  const loads = [];
+  await render({ apiKey: 'KEY', errorFallback: rec.fn, onError: () => {}, onLoad: (m) => loads.push(m), children: h('em', null, 'child') });
+  const map = instances[0];
+  await act(async () => {
+    map.fire('error', { error: new Error('style') });
+    map.finishLoad();
+  });
+  assert.equal(loads.length, 0);
+  assert.equal(rec.last().code, 'style-load-failed');
+  assert.equal(map.removed, true);
+});
+
+test('실패 중 apiKey가 바뀌면 같은 배치여도 새 지도를 만든다', async () => {
+  const rec = recorder();
+  await render({ apiKey: 'KEY', errorFallback: rec.fn, onError: () => {} });
+  const first = instances[0];
+  await act(async () => {
+    first.fire('error', { error: new Error('style') });
+    renderer.update(h(VWorldMapView, { apiKey: 'KEY2', errorFallback: rec.fn, onError: () => {} }));
+  });
+  assert.equal(first.removed, true);
+  assert.equal(instances.length, 2);
+  assert.equal(instances[1].removed, false);
+  assert.equal(errorBox().length, 0);
+});
+
+test('묵은 retry는 다른(새) 실패를 지우지 않는다', async () => {
+  const rec = recorder();
+  await render({ apiKey: 'KEY', errorFallback: rec.fn, onError: () => {} });
+  await act(async () => instances[0].fire('error', { error: new Error('a') }));
+  const staleRetry = rec.last().retry;
+  await act(async () => staleRetry());
+  await act(async () => instances[1].fire('error', { error: new Error('b') }));
+  const count = instances.length;
+  await act(async () => staleRetry());
+  assert.equal(instances.length, count);
+  assert.equal(errorBox().length, 1);
+});
+
+test('StrictMode에서도 살아 있는 지도는 하나이고 retry 뒤에도 그렇다', async () => {
+  const rec = recorder();
+  const el = (props) => h(React.StrictMode, null, h(VWorldMapView, props));
+  await act(async () => {
+    renderer = create(el({ apiKey: 'KEY', errorFallback: rec.fn, onError: () => {} }), nodeMock);
+  });
+  const alive = () => instances.filter((m) => !m.removed);
+  assert.equal(alive().length, 1);
+  for (const m of instances.filter((x) => x.removed)) assert.equal(m.listenerCount(), 0);
+  await act(async () => alive()[0].fire('error', { error: new Error('style') }));
+  assert.equal(alive().length, 0);
+  await act(async () => rec.last().retry());
+  assert.equal(alive().length, 1);
+  for (const m of instances.filter((x) => x.removed)) assert.equal(m.listenerCount(), 0);
+});
+
+test('lazy="manual": 켜기 전엔 지도가 없고, 실패·retry도 같은 경로로 돈다', async () => {
+  const rec = recorder();
+  const base = { apiKey: 'KEY', errorFallback: rec.fn, onError: () => {}, lazy: 'manual' };
+  await render({ ...base, lazyEnabled: false });
+  assert.equal(instances.length, 0);
+  await rerender({ ...base, lazyEnabled: true });
+  assert.equal(instances.length, 1);
+  await act(async () => instances[0].fire('error', { error: new Error('style') }));
+  await act(async () => rec.last().retry());
+  assert.equal(instances.length, 2);
+  assert.equal(instances[1].removed, false);
 });

@@ -36,8 +36,13 @@ export class Map {
   }
   /** 스타일 적재 완료 후 load를 낸다(MapLibre 순서). */
   finishLoad() {
-    this.styleLoaded = true;
+    if (!this.styleLoaded) this.finishStyle();
     this.fire('load');
+  }
+  /** 스타일만 적재(타일은 아직): style.load만 낸다. */
+  finishStyle() {
+    this.styleLoaded = true;
+    this.fire('style.load');
   }
   getStyle() { return this.styleLoaded ? { version: 8, sources: {}, layers: [] } : undefined; }
   getZoom() { return this.options.zoom ?? 0; }

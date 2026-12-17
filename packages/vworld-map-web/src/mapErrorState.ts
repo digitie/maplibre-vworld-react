@@ -25,12 +25,17 @@ export function isWebGL2Supported(doc: Document | undefined = globalThis.documen
   }
 }
 
+// MapLibre 6 throws `GPUInitializationError` ("WebGL2 is required …"); the
+// message forms cover other builds without matching any error that merely
+// mentions WebGL.
+const WEBGL_FAILURE = /webgl2? is required|failed to initialize webgl|webgl2? (?:is )?not supported/i;
+
 /** Map an exception thrown by the MapLibre constructor to a code. */
 export function classifyMapInitError(error: unknown): Extract<VWorldMapErrorCode, 'webgl-unsupported' | 'map-init-error'> {
   const name = (error as { name?: unknown } | null)?.name;
   const message = (error as { message?: unknown } | null)?.message;
   if (name === 'GPUInitializationError') return 'webgl-unsupported';
-  if (typeof message === 'string' && /webgl/i.test(message)) return 'webgl-unsupported';
+  if (typeof message === 'string' && WEBGL_FAILURE.test(message)) return 'webgl-unsupported';
   return 'map-init-error';
 }
 
@@ -60,4 +65,53 @@ export function loadTimeoutError(ms: number): Error {
   const error = new Error(`Map did not finish loading within ${ms} ms`);
   error.name = 'VWorldMapLoadTimeoutError';
   return error;
+}
+
+/**
+ * Run `onExpire` after `ms` of *visible* time. While `doc.hidden` the clock is
+ * paused: browsers throttle requestAnimationFrame (which drives MapLibre's
+ * style/frame work) in background tabs but keep running timers, so a wall-clock
+ * deadline would fail maps opened in a background tab. Returns a canceller that
+ * clears the timer and the `visibilitychange` listener.
+ */
+export function startVisibleDeadline(
+  ms: number,
+  doc: Document | undefined,
+  onExpire: () => void,
+): () => void {
+  let remaining = ms;
+  let startedAt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let done = false;
+  const watch = !!doc && typeof doc.addEventListener === 'function';
+
+  const stop = () => {
+    done = true;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    if (watch) doc!.removeEventListener('visibilitychange', onVisibilityChange);
+  };
+  const arm = () => {
+    startedAt = Date.now();
+    timer = setTimeout(() => {
+      timer = undefined;
+      stop();
+      onExpire();
+    }, remaining);
+  };
+  function onVisibilityChange() {
+    if (done) return;
+    if (doc!.hidden) {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      remaining = Math.max(0, remaining - (Date.now() - startedAt));
+    } else if (timer === undefined) {
+      arm();
+    }
+  }
+
+  if (watch) doc!.addEventListener('visibilitychange', onVisibilityChange);
+  if (!doc?.hidden) arm();
+  return stop;
 }

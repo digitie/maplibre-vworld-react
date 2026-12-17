@@ -23,9 +23,12 @@ import {
   isStyleLoadFailure,
   isWebGL2Supported,
   loadTimeoutError,
+  startVisibleDeadline,
 } from './mapErrorState.js';
 
 /**
+ * @deprecated Use {@link VWorldMapErrorCode} with `errorFallback`.
+ *
  * Reason the map cannot be initialized, as reported to the legacy
  * {@link VWorldMapViewProps.fallback} prop. This union is frozen; the richer
  * set lives in {@link VWorldMapErrorCode} (used by `errorFallback`).
@@ -37,6 +40,7 @@ import {
  */
 export type VWorldMapFallbackReason = 'missing-api-key' | 'map-init-error';
 
+/** @deprecated Use {@link VWorldMapErrorState} with `errorFallback`. */
 export interface VWorldMapFallbackInfo {
   reason: VWorldMapFallbackReason;
   /** Present when `reason === 'map-init-error'`. */
@@ -146,33 +150,43 @@ export interface VWorldMapViewProps {
   /**
    * Rendered instead of the map when the map cannot be initialized — see
    * {@link VWorldMapFallbackReason} for the cases. Accepts a node or a render
-   * function. Superseded by {@link VWorldMapViewProps.errorFallback}; ignored
-   * when `errorFallback` is given.
+   * function. Ignored when `errorFallback` is given. Unlike `errorFallback`
+   * the output is not wrapped.
+   *
+   * @deprecated Use {@link VWorldMapViewProps.errorFallback}.
    */
   fallback?: React.ReactNode | ((info: VWorldMapFallbackInfo) => React.ReactNode);
   /**
    * Rendered instead of the map (and its children / `loadingSkeleton`) when
    * the map cannot be shown. The render function receives the
    * {@link VWorldMapErrorCode}, the underlying `error` (if any) and `retry()`,
-   * which tears the failed map down and constructs a fresh one (a no-op for
-   * `missing-api-key`).
+   * which constructs a fresh map (the failed one is already removed). `retry()`
+   * is a no-op when `retryable` is false (`missing-api-key`: pass a key and the
+   * map mounts on its own; `webgl-unsupported`) and for a failure that is no
+   * longer the current one.
    *
-   * Giving this prop opts in to the full classification: an up-front WebGL2
-   * check (`webgl-unsupported`), pre-`load` style failures
-   * (`style-load-failed`) and `loadTimeoutMs` (`load-timeout`). Without it the
-   * component behaves exactly as before (only `fallback`'s two reasons).
+   * Giving this prop (anything but `undefined`/`null`) opts in to the full
+   * classification: an up-front WebGL2 check (`webgl-unsupported`), pre-`load`
+   * style failures (`style-load-failed`) and `loadTimeoutMs` (`load-timeout`).
+   * Without it the component behaves exactly as before (only `fallback`'s two
+   * reasons). Tile errors (e.g. an expired key answering 401/403 per tile)
+   * are never classified; observe them with `onError` + `isVWorldTileError`.
    *
    * The output is wrapped in a `<div>` carrying the map container's
    * `className`/`style` and `data-vworld-map-error="<code>"`, so it occupies
-   * the box the map would have. The library adds no copy, styling or ARIA
-   * role; the consumer owns all of that.
+   * the box the map would have. The library adds no copy, styling, ARIA role
+   * or focus management; the consumer owns all of that. Codes may be added in
+   * minor releases: keep a `default` branch when switching on `code`.
    */
   errorFallback?: React.ReactNode | ((state: VWorldMapErrorState) => React.ReactNode);
   /**
-   * With {@link VWorldMapViewProps.errorFallback}: if the map has not fired
-   * `load` this many milliseconds after it was constructed, it is torn down
-   * and `errorFallback` renders with `load-timeout`. Omitted, `0` or a
-   * non-finite value disables the timeout. Ignored without `errorFallback`.
+   * With {@link VWorldMapViewProps.errorFallback}: if the map's style has not
+   * loaded (`style.load`) within this many milliseconds of *visible* time
+   * after the map was constructed, the map is torn down and `errorFallback`
+   * renders with `load-timeout`. Time spent in a hidden tab does not count.
+   * Slow tiles after the style loaded never time out. Read when the map is
+   * constructed (changing it does not restart a running clock). Omitted, `0`
+   * or a non-finite value disables it. Ignored without `errorFallback`.
    */
   loadTimeoutMs?: number;
   /** Overlay shown until the map fires `load`. */
@@ -398,27 +412,36 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
 
   // Read inside the mount effect without re-running it: switching
   // errorFallback on/off or changing the timeout must not remount the map.
-  const errorFallbackEnabledRef = useRef(errorFallback !== undefined);
+  const errorFallbackEnabled = errorFallback !== undefined && errorFallback !== null;
+  const errorFallbackEnabledRef = useRef(errorFallbackEnabled);
   const loadTimeoutMsRef = useRef(loadTimeoutMs);
   useLayoutEffect(() => {
-    errorFallbackEnabledRef.current = errorFallback !== undefined;
+    errorFallbackEnabledRef.current = errorFallbackEnabled;
     loadTimeoutMsRef.current = loadTimeoutMs;
   });
 
   const hasApiKey = typeof apiKey === 'string' && apiKey.trim().length > 0;
   const shouldMountMap = (hasApiKey || mapStyle !== undefined) && failure === null && shouldMountLazy;
+  // Bumped to force a fresh map even when `shouldMountMap` does not flip
+  // (e.g. a failure recorded and cleared by a prop change in one batch).
+  const [mountAttempt, setMountAttempt] = useState(0);
+  // The container div only exists while no fallback is shown.
+  const containerMounted = (hasApiKey || mapStyle !== undefined) && failure === null;
 
   const failureRef = useRef(failure);
   useLayoutEffect(() => {
     failureRef.current = failure;
   });
-  // Clearing the failure flips `shouldMountMap` back on, so the mount effect
-  // constructs a fresh map. The failed one was already removed by that
-  // effect's cleanup when the failure was recorded.
-  const retry = useCallback(() => {
-    if (failureRef.current === null) return;
+  // Clearing the failure (and bumping the attempt) makes the mount effect
+  // construct a fresh map. The failed one was already removed by that
+  // effect's cleanup when the failure was recorded. Only the failure the
+  // retry was handed out for can be retried; stale closures are no-ops.
+  const retryFailure = useCallback((target: MapFailure) => {
+    if (failureRef.current !== target) return;
+    if (!isRetryableMapError(target.code)) return;
     failureRef.current = null;
     setFailure(null);
+    setMountAttempt((n) => n + 1);
   }, []);
 
   const prevStyleKeyRef = useRef({ apiKey, layerType, mapStyle });
@@ -428,7 +451,10 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     prevStyleKeyRef.current.mapStyle !== mapStyle
   ) {
     prevStyleKeyRef.current = { apiKey, layerType, mapStyle };
-    setFailure(null);
+    if (failure !== null) {
+      setFailure(null);
+      setMountAttempt((n) => n + 1);
+    }
   }
 
   // Listen for custom protocol tile errors
@@ -495,7 +521,8 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     }
 
     return () => observer.disconnect();
-  }, [lazy, lazyEnabled, lazyRootMargin, shouldMountLazy]);
+  // `containerMounted`: observe again once the container (re)appears.
+  }, [lazy, lazyEnabled, lazyRootMargin, shouldMountLazy, containerMounted]);
 
   // Mount / unmount the MapLibre instance.
   useEffect(() => {
@@ -520,7 +547,8 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     // Only with errorFallback: without it, keep the historical behaviour
     // (MapLibre's own constructor error → `map-init-error`), which also keeps
     // consumer tests that mock maplibre-gl under jsdom working.
-    if (errorFallbackEnabledRef.current && !isWebGL2Supported()) {
+    const ownerDocument = containerRef.current.ownerDocument ?? globalThis.document;
+    if (errorFallbackEnabledRef.current && !isWebGL2Supported(ownerDocument)) {
       // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change
       setFailure({
         code: 'webgl-unsupported',
@@ -566,11 +594,11 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
 
     let loaded = false;
     let failed = false;
-    let loadTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelDeadline: (() => void) | undefined;
     const fail = (next: MapFailure) => {
       if (failed || loaded) return;
       failed = true;
-      if (loadTimer !== undefined) clearTimeout(loadTimer);
+      cancelDeadline?.();
       // The state change unmounts the container, and this effect's cleanup
       // removes the map and every listener registered below.
       setFailure(next);
@@ -582,18 +610,20 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
       Number.isFinite(timeoutMs) &&
       timeoutMs > 0
     ) {
-      loadTimer = setTimeout(() => {
-        loadTimer = undefined;
+      cancelDeadline = startVisibleDeadline(timeoutMs, ownerDocument, () => {
         fail({ code: 'load-timeout', error: loadTimeoutError(timeoutMs) });
-      }, timeoutMs);
+      });
     }
 
+    const handleStyleLoad = () => {
+      cancelDeadline?.();
+    };
     const handleLoad = () => {
+      // A failure already recorded wins: this map is about to be removed, so
+      // do not hand it to children or `onLoad`.
+      if (failed) return;
       loaded = true;
-      if (loadTimer !== undefined) {
-        clearTimeout(loadTimer);
-        loadTimer = undefined;
-      }
+      cancelDeadline?.();
       store.setLoaded(true);
       store.setZoom(map.getZoom());
       setMapLoadedForEffects(true);
@@ -643,6 +673,7 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
       }
     };
 
+    map.on('style.load', handleStyleLoad);
     map.on('load', handleLoad);
     map.on('zoomend', handleZoomEnd);
     map.on('moveend', handleMoveEnd);
@@ -667,7 +698,8 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     }
 
     return () => {
-      if (loadTimer !== undefined) clearTimeout(loadTimer);
+      cancelDeadline?.();
+      map.off('style.load', handleStyleLoad);
       if (resizeFrame) cancelAnimationFrame(resizeFrame);
       resizeObserver?.disconnect();
       map.off('load', handleLoad);
@@ -682,7 +714,7 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
       store.setMap(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldMountMap]);
+  }, [shouldMountMap, mountAttempt]);
 
   // Built-in controls are added in dedicated effects (not the one-shot mount
   // effect) so toggling the `navigation` / `geolocate` / `scale` props after
@@ -846,12 +878,13 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     : failure;
 
   let fallbackContent: React.ReactNode = null;
-  if (activeFailure && errorFallback !== undefined) {
+  if (activeFailure && errorFallbackEnabled) {
+    const current = activeFailure;
     const state: VWorldMapErrorState = {
-      code: activeFailure.code,
-      error: activeFailure.error,
-      retryable: isRetryableMapError(activeFailure.code),
-      retry,
+      code: current.code,
+      error: current.error,
+      retryable: isRetryableMapError(current.code),
+      retry: () => retryFailure(current),
     };
     fallbackContent = (
       <div className={className} style={style} data-vworld-map-error={activeFailure.code}>

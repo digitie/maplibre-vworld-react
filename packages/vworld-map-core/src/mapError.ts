@@ -6,19 +6,20 @@
 
 /**
  * Why the map cannot be shown. The set is stable: new codes are only added in
- * a minor release and existing codes are never renamed.
+ * a minor release and existing codes are never renamed — so keep a `default`
+ * branch (e.g. a generic message keyed on `retryable`) when switching on it.
  *
  * - `missing-api-key` — `apiKey` is empty/whitespace and no explicit
  *   `mapStyle` was given. The map is never constructed. Not retryable: pass a
  *   key (the map then mounts on its own).
  * - `webgl-unsupported` — the browser cannot create a WebGL2 context (checked
  *   up front, or MapLibre's constructor threw its GPU initialization error).
- *   Retrying re-checks, but rarely helps.
+ *   Not retryable.
  * - `map-init-error` — the MapLibre constructor threw for another reason.
  * - `style-load-failed` — the style failed to load (fetch error, invalid style
  *   JSON) before the map's first `load`.
- * - `load-timeout` — the map did not fire `load` within the configured
- *   timeout.
+ * - `load-timeout` — the style did not load within the configured timeout
+ *   (visible time only).
  */
 export type VWorldMapErrorCode =
   | 'missing-api-key'
@@ -44,9 +45,9 @@ export interface VWorldMapErrorState {
   /** `isRetryableMapError(code)`, precomputed for convenience. */
   retryable: boolean;
   /**
-   * Tear down whatever is left of the failed map and construct a new one.
-   * A no-op for `missing-api-key` (change the `apiKey` prop instead) and once
-   * the map is no longer in this error state.
+   * Construct a new map (the failed one is already removed). A no-op when
+   * `retryable` is false — for `missing-api-key` change the `apiKey` prop
+   * instead — and once this failure is no longer the current one.
    */
   retry: () => void;
 }

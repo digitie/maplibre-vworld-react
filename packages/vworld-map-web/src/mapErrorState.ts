@@ -74,6 +74,8 @@ export function loadTimeoutError(ms: number): Error {
  * deadline would fail maps opened in a background tab. Returns a canceller that
  * clears the timer and the `visibilitychange` listener.
  */
+const RESUME_FLOOR_MS = 1000;
+
 export function startVisibleDeadline(
   ms: number,
   doc: Document | undefined,
@@ -107,6 +109,8 @@ export function startVisibleDeadline(
       timer = undefined;
       remaining = Math.max(0, remaining - (Date.now() - startedAt));
     } else if (timer === undefined) {
+      // Give MapLibre at least one resumed frame budget before expiring.
+      remaining = Math.max(remaining, Math.min(ms, RESUME_FLOOR_MS));
       arm();
     }
   }

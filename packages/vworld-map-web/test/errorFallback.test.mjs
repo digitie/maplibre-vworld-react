@@ -394,6 +394,9 @@ test('묵은 retry는 다른(새) 실패를 지우지 않는다', async () => {
   await render({ apiKey: 'KEY', errorFallback: rec.fn, onError: () => {} });
   await act(async () => instances[0].fire('error', { error: new Error('a') }));
   const staleRetry = rec.last().retry;
+  // 같은 실패 동안 retry 정체성은 다시 그려도 같다.
+  await act(async () => renderer.update(h(VWorldMapView, { apiKey: 'KEY', errorFallback: rec.fn, onError: () => {}, className: 'x' })));
+  assert.equal(rec.last().retry, staleRetry);
   await act(async () => staleRetry());
   await act(async () => instances[1].fire('error', { error: new Error('b') }));
   const count = instances.length;

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -234,6 +234,8 @@ export interface VWorldMapViewProps {
     label?: string;
   };
 }
+
+const noop = (): void => {};
 
 interface MapFailure {
   code: VWorldMapErrorCode;
@@ -877,14 +879,20 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     ? { code: 'missing-api-key' }
     : failure;
 
+  // One `retry` per failure, so its identity is stable across re-renders
+  // (safe in consumers' effect deps). `missing-api-key` is never retryable.
+  const retryCurrent = useMemo(
+    () => (failure ? () => retryFailure(failure) : noop),
+    [failure, retryFailure],
+  );
+
   let fallbackContent: React.ReactNode = null;
   if (activeFailure && errorFallbackEnabled) {
-    const current = activeFailure;
     const state: VWorldMapErrorState = {
-      code: current.code,
-      error: current.error,
-      retryable: isRetryableMapError(current.code),
-      retry: () => retryFailure(current),
+      code: activeFailure.code,
+      error: activeFailure.error,
+      retryable: isRetryableMapError(activeFailure.code),
+      retry: activeFailure === failure ? retryCurrent : noop,
     };
     fallbackContent = (
       <div className={className} style={style} data-vworld-map-error={activeFailure.code}>

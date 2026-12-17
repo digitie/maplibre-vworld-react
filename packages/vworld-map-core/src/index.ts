@@ -4,3 +4,4 @@ export * from './cameraTypes';
 export * from './geometryTypes';
 export * from './layerPresets';
 export * from './redact';
+export * from './mapError';

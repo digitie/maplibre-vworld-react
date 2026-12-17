@@ -73,6 +73,36 @@ export function Map() {
 
 웹은 마커(`Marker` / `PinMarker` / `MakiMarker` / `PriceMarker` / `PlaceMarker` / `WeatherMarker` …), 레이어(`ClusterLayer` / `RouteLine` / `PolygonArea`), `Popup`, `MapContextMenu`, zod 스키마, `useMap` 계열 hook 등 전체 프리미티브를 제공한다.
 
+### 지도를 표시할 수 없을 때 — `errorFallback` (web 1.1.0)
+
+라이브러리는 실패를 작은 고정 코드 집합으로 분류만 하고, 문구·디자인은 소비자(예: kor-travel-common 공통 오버레이)가 맡는다.
+
+```tsx
+import { VWorldMapView, isRetryableMapError } from 'vworld-map-web';
+
+<VWorldMapView
+  apiKey={key}
+  loadTimeoutMs={15000}                 // 선택. errorFallback이 있을 때만 쓴다
+  errorFallback={({ code, error, retry, retryable }) => (
+    <MapUnavailable code={code} onRetry={retryable ? retry : undefined} />
+  )}
+/>
+```
+
+| `VWorldMapErrorCode` | 뜻 | `isRetryableMapError` |
+|---|---|---|
+| `missing-api-key` | `apiKey`가 비었고 `mapStyle`도 없다. 지도를 만들지 않는다. 키를 주면 저절로 선다 | `false`(`retry()`는 no-op) |
+| `webgl-unsupported` | WebGL2 context를 못 만든다(사전 확인 또는 MapLibre GPU 초기화 오류) | `false` |
+| `map-init-error` | 그 밖의 MapLibre 생성자 예외 | `true` |
+| `style-load-failed` | 첫 `load` 전 스타일 적재 실패(fetch·검증). source/tile 오류는 해당 없음 | `true` |
+| `load-timeout` | `loadTimeoutMs` 안에 `load`가 없었다 | `true` |
+
+- `errorFallback`은 지도·자식·`loadingSkeleton` 대신 그려지며, 지도 컨테이너의 `className`/`style`과 `data-vworld-map-error="<code>"`를 가진 `<div>`에 싸인다(같은 상자 차지). ARIA role·문구는 넣지 않는다.
+- `retry()`는 실패한 지도를 이미 제거(`map.remove()`·리스너·타이머 해제)한 상태에서 새 지도를 만든다. 회복 뒤 묵은 `retry()`는 아무것도 하지 않는다. `apiKey`/`layerType`/`mapStyle`가 바뀌어도 다시 시도한다.
+- **`errorFallback`을 주지 않으면 동작은 1.0.x와 같다**(WebGL 사전 확인·스타일 실패·시간 초과 분류 없음, 옛 `fallback`의 두 사유만). 주면 옛 `fallback`은 무시된다.
+- WebGL2 사전 확인(`isWebGL2Supported()`, 별도 export)은 effect 안에서만 돈다(SSR 안전). jsdom처럼 `canvas.getContext`가 없는 시험 환경에서 `errorFallback`을 쓰면 `webgl-unsupported`가 되니 `HTMLCanvasElement.prototype.getContext`를 대역으로 바꾼다.
+- 코드 타입·`isRetryableMapError`·`isVWorldMapErrorCode`·`VWORLD_MAP_ERROR_CODES`는 `vworld-map-core`가 정본이고 web·rn이 다시 내보낸다. RN 뷰는 `errorFallback`을 그리지 않는다(네이티브라 WebGL 확인이 없고, 적재 실패는 기존 `onError({ message: 'map-load-failed' })`) — 코드는 공용 문구표를 위해서만 제공한다.
+
 ## 사용법 — React Native (`vworld-map-rn`)
 
 ```tsx

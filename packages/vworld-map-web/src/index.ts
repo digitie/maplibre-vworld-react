@@ -32,6 +32,16 @@ export {
   type MapInteractionContext,
 } from './VWorldMapView.web.js';
 
+// "Map cannot be shown" states for `errorFallback` (codes shared with RN via core)
+export {
+  isRetryableMapError,
+  isVWorldMapErrorCode,
+  VWORLD_MAP_ERROR_CODES,
+  type VWorldMapErrorCode,
+  type VWorldMapErrorState,
+} from 'vworld-map-core';
+export { isWebGL2Supported } from './mapErrorState.js';
+
 // Marker primitives
 export { Marker, type MarkerProps } from './components/Marker.js';
 export { PinMarker, type PinMarkerProps } from './components/PinMarker.js';

@@ -4,6 +4,7 @@
 - **기준 코드**: `origin/main` (`34b6b8b`, `vworld-map-core` / `vworld-map-web` / `vworld-map-rn` 1.1.0)
 - **조사 대상**: 브이월드 API 레퍼런스 (`https://www.vworld.kr/dev/v4apiRefer.do` 및 하위 17개 카테고리 문서)
 - **목적**: MapLibre 기반 통합 모노레포(`maplibre-gl` v6 + `@maplibre/maplibre-react-native` v11)에서 확장 가능한 브이월드 기능을 식별하고, 우선 검토 4종(벡터지도·위성사진지도·3D 지도·행정구역 경계표시)과 기타 유용 API의 Web/RN 적용 가능성과 구현 전략을 정리한다.
+- **후속 상세 설계 문서**: [2026-12-19-vworld-api-extension-plan.md](./2026-12-19-vworld-api-extension-plan.md) (검색 API 2.0 / Geocoder API 2.0 제외, 나머지 전 항목 구체적 구현 방안)
 
 ---
 
@@ -16,7 +17,7 @@
 | **벡터지도** | 미구현 | **부분 가능 (오버레이)** | **부분 가능 (오버레이)** | 검토/실험 (P2) | 브이월드 `.pbf`는 `poi`·`traffic` 2종 한정(풀 베이스맵 MVT 아님), 좌표축 순서 검증 필요 |
 | **3D 지도** | 미구현 (Web `pitch`만 지원) | **제한적 (2.5D 압출)** | **제한적 (2.5D 압출)** | 보류/대안 (P3) | 브이월드 3D 타일·DEM 공개 REST API 없음(Cesium SDK 전용). `fill-extrusion` 2.5D + RN `pitch` 노출이 현실적 대안 |
 | **연속지적도 / WMS 주제도** | 미구현 | **가능** | **가능** | 높음 (P1) | 행정구역 WMS 컴포넌트 재사용으로 169종 주제도·연속지적도 일괄 확장 |
-| **검색 / Geocoder API** | 미구현 | **가능 (프록시 권장)** | **가능** | 높음 (P1) | `vworld-map-core` 순수 TS 클라이언트 제공 가능(저장 금지 약관·CORS 주의) |
+| **검색 / Geocoder API** | 미구현 | 가능 (프록시 권장) | 가능 | **범위 제외** | 약관(실시간 전용·저장 금지) 및 지도 렌더링 범위 분리로 이번 확장 계획에서 제외 |
 | **StaticMap / 범례이미지** | 미구현 | **가능** | **가능** | 보통 (P2) | URL 빌더 수준으로 `vworld-map-core`에 초경량 추가 가능 |
 
 ---
@@ -172,7 +173,7 @@
   - 교통 CCTV(`lt_p_utiscctv`), 표준노드/링크(`lt_p_moctnode`, `lt_l_moctlink`)
 - **확장 효율**: 행정구역 경계용 `<VWorldWmsOverlay>`를 범용화하고 주요 레이어 프리셋 상수만 `vworld-map-core`에 제공하면 Web·RN 양쪽에서 즉시 169종을 모두 활용할 수 있다.
 
-### 4.2 Geocoder API 2.0 & 검색 API 2.0 클라이언트 (높음, P1)
+### 4.2 Geocoder API 2.0 & 검색 API 2.0 클라이언트 (이번 범위 제외)
 - **Geocoder API 2.0** (`https://api.vworld.kr/req/address`):
   - `GetCoord`(주소→좌표, `PARCEL`/`ROAD`): **일 40,000건 제한**
   - `GetAddress`(좌표→주소, `PARCEL`/`ROAD`/`BOTH`): 일일 제한 없음
@@ -217,7 +218,7 @@
 | 단계 | 범위 | 대상 패키지 | 핵심 산출물 |
 |---|---|---|---|
 | **Phase 1 (기반 + 행정구역/지적도 WMS)** | `redactVWorldUrl` 확장, `LAYER_PRESETS` 실타일 줌 검증, 범용 WMS 오버레이(행정구역 4단계 + 연속지적도 프리셋) | `core`, `web`, `rn` | `getVWorldWmsTileUrl`, `VWORLD_WMS_LAYERS`, `<VWorldWmsOverlay>` |
-| **Phase 2 (인터랙티브 행정경계 + 검색/지오코더)** | OGC API Features / 2D데이터 API 기반 행정구역 GeoJSON 레이어(클릭·강조·MultiPolygon), 검색·Geocoder 순수 TS 클라이언트, StaticMap/범례 URL 빌더 | `core`, `web`, `rn` | `<AdminBoundaryLayer>`, `searchVWorld`, `geocodeVWorld`, `reverseGeocodeVWorld`, `getVWorldStaticMapUrl` |
+| **Phase 2 (인터랙티브 행정경계 + StaticMap/범례)** | OGC API Features / 2D데이터 API 기반 행정구역 GeoJSON 레이어(클릭·강조·MultiPolygon), StaticMap/범례 URL 빌더 (검색·Geocoder 제외) | `core`, `web`, `rn` | `<AdminBoundaryLayer>`, `getVWorldStaticMapUrl`, `getVWorldLegendUrl` |
 | **Phase 3 (벡터 오버레이 + 2.5D 확장 검증)** | `.pbf` 벡터 타일(`poi`/`traffic`) 실서버 좌표축·스타일 스펙 PoC, RN 카메라 `pitch`/`bearing` 제어 노출, 2.5D 건물 압출(`fill-extrusion`) PoC | `core`, `web`, `rn` | PoC 검증 후 별도 ADR/PR 결정 |
 
 ---

@@ -3,12 +3,44 @@ export {
   getVWorldTileUrl,
   getVWorldStyle,
   getVWorldMaxZoom,
+  getVWorldOverseasSatelliteUrl,
+  getVWorldOverseasSatelliteStyle,
+  VWORLD_OVERSEAS_SATELLITE_MAX_ZOOM,
+  VWORLD_HYBRID_LAYER_ID,
+  VWORLD_HYBRID_SOURCE_ID,
+  VWORLD_BASE_LAYER_ID,
   redactVWorldUrl,
   isVWorldTileError,
   registerVWorldProtocol,
   type VWorldLayerType,
   type VWorldResourceError,
+  type VWorldStyleOptions,
+  type VWorldOverseasSatelliteCategory,
+  type VWorldOverseasSatelliteOptions,
 } from './vworld.js';
+
+export {
+  VWORLD_ADMIN_DATASETS,
+  ADMIN_CODE_PROP,
+  ADMIN_NAME_PROP,
+  ADMIN_FULL_NAME_PROP,
+  ADMIN_LEVEL_PROP,
+  resolveAdminLevelForZoom,
+  getVWorldOgcFeaturesUrl,
+  getVWorldDataFeatureUrl,
+  getVWorldAdminBoundaryUrl,
+  normalizeAdminFeatureCollection,
+  extractAdminBoundaryItem,
+  type VWorldRequestOptions,
+  type AdminBoundaryLevel,
+  type AdminBoundarySourceType,
+  type AdminBoundaryDatasetMeta,
+  type AdminBoundaryGeometry,
+  type AdminBoundaryFeature,
+  type AdminBoundaryFeatureCollection,
+  type AdminBoundaryItem,
+  type AdminBoundaryQueryOptions,
+} from 'vworld-map-core';
 
 // Map store + React hooks
 export {
@@ -76,6 +108,10 @@ export {
 } from './components/ServerClusterLayer.js';
 export { RouteLine, type RouteLineProps } from './components/RouteLine.js';
 export { PolygonArea, type PolygonAreaProps, type PolygonAreaInput } from './components/PolygonArea.js';
+export {
+  AdminBoundaryLayer,
+  type AdminBoundaryLayerProps,
+} from './components/AdminBoundaryLayer.js';
 
 // Popup & ContextMenu
 export { Popup, type PopupProps } from './components/Popup.js';

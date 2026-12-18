@@ -7,13 +7,19 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import {
   getVWorldMaxZoom,
   getVWorldStyle,
+  getVWorldTileUrl,
   redactVWorldUrl,
   registerVWorldProtocol,
+  VWORLD_BASE_LAYER_ID,
+  VWORLD_HYBRID_LAYER_ID,
+  VWORLD_HYBRID_SOURCE_ID,
   type VWorldLayerType,
 } from './vworld.js';
 import { MapStore } from './store/mapStore.js';
 import { MapStoreContext, useEvent, useMapLoaded } from './store/hooks.js';
+import { VWorldApiContext } from './vworldApiContext.js';
 import {
+  clampOpacity,
   isRetryableMapError,
   type VWorldMapErrorCode,
   type VWorldMapErrorState,
@@ -80,6 +86,17 @@ export interface VWorldMapViewProps {
    * @default 'Base'
    */
   layerType?: VWorldLayerType;
+  /**
+   * Independent Hybrid label overlay toggle. Toggles the Hybrid label layer
+   * visibility without calling `setStyle` so the satellite basemap never flashes.
+   */
+  hybridOverlay?: boolean;
+  /**
+   * Hybrid label overlay opacity (0..1). Applies to the independent Hybrid
+   * overlay layer (or the Hybrid layer when `layerType="Hybrid"`).
+   * @default 1
+   */
+  hybridOpacity?: number;
   /**
    * Initial map center, `[longitude, latitude]`.
    */
@@ -325,12 +342,17 @@ function applyFallbackToStyle(
 
   const sources = { ...style.sources };
   for (const [id, source] of Object.entries(sources)) {
+    // Do not wrap the independent Hybrid label overlay with opaque fallback SVGs,
+    // otherwise out-of-coverage label tiles would paint gray squares over Satellite.
+    if (id === VWORLD_HYBRID_SOURCE_ID) continue;
     if (source.type === 'raster' && source.tiles) {
       sources[id] = {
         ...source,
-        tiles: source.tiles.map((url) =>
-          url.replace('https://api.vworld.kr', 'vworld://api.vworld.kr') + '?' + fallbackParams.toString()
-        ),
+        tiles: source.tiles.map((url) => {
+          const rewritten = url.replace('https://api.vworld.kr', 'vworld://api.vworld.kr');
+          const sep = rewritten.includes('?') ? '&' : '?';
+          return `${rewritten}${sep}${fallbackParams.toString()}`;
+        }),
       };
     }
   }
@@ -350,6 +372,8 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   apiKey,
   mapStyle,
   layerType = 'Base',
+  hybridOverlay,
+  hybridOpacity,
   center = [127.024612, 37.5326],
   zoom = 12,
   pitch = 0,
@@ -397,6 +421,10 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   const lastCameraRef = useRef<CameraSnapshot>({ center, zoom, pitch, bearing });
   const pendingCameraRef = useRef<CameraSnapshot | null>(null);
   const appliedStyleRef = useRef({ apiKey, layerType, mapStyle });
+  const hybridPropsRef = useRef({ hybridOverlay, hybridOpacity });
+  useLayoutEffect(() => {
+    hybridPropsRef.current = { hybridOverlay, hybridOpacity };
+  });
 
   // Stable pass-through callbacks: handler identity never changes, but the
   // latest version is always invoked.
@@ -561,7 +589,11 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
 
     let map: MapLibreMap;
     try {
-      let style = mapStyle ?? getVWorldStyle(apiKey, layerType);
+      const hybridStyleOptions =
+        hybridOverlay !== undefined || hybridOpacity !== undefined
+          ? { hybridOverlay, hybridOpacity }
+          : undefined;
+      let style = mapStyle ?? getVWorldStyle(apiKey, layerType, hybridStyleOptions);
       if (mapStyle === undefined && unsupportedTileFallback && typeof style !== "string") {
         style = applyFallbackToStyle(style, unsupportedTileFallback, mapId);
       }
@@ -651,10 +683,10 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     const logMapError = (event: maplibregl.ErrorEvent) => {
       const url = extractErrorUrl(event);
       const redacted = url ? redactVWorldUrl(url) : '';
-      const message =
+      const rawMessage =
         (event as { error?: { message?: string } }).error?.message ?? 'unknown error';
       // eslint-disable-next-line no-console
-      console.warn(`[VWorldMap] ${message}`, redacted);
+      console.warn(`[VWorldMap] ${redactVWorldUrl(rawMessage)}`, redacted);
     };
     const handleError = (event: maplibregl.ErrorEvent) => {
       const handler = onErrorRef.current;
@@ -775,13 +807,102 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
       return;
     }
     
-    let style = mapStyle ?? getVWorldStyle(apiKey, layerType);
+    const { hybridOverlay: curHybridOverlay, hybridOpacity: curHybridOpacity } = hybridPropsRef.current;
+    const hybridStyleOptions =
+      curHybridOverlay !== undefined || curHybridOpacity !== undefined
+        ? { hybridOverlay: curHybridOverlay, hybridOpacity: curHybridOpacity }
+        : undefined;
+    let style = mapStyle ?? getVWorldStyle(apiKey, layerType, hybridStyleOptions);
     if (mapStyle === undefined && unsupportedTileFallback && typeof style !== "string") {
       style = applyFallbackToStyle(style, unsupportedTileFallback, mapId);
     }
     map.setStyle(style);
     appliedStyleRef.current = { apiKey, layerType, mapStyle };
   }, [apiKey, layerType, mapStyle, mapLoadedForEffects, store, mapId, unsupportedTileFallback]);
+
+  const hybridWasUsedRef = useRef(
+    hybridOverlay !== undefined || hybridOpacity !== undefined,
+  );
+
+  // Toggle independent Hybrid label overlay visibility/opacity without reloading
+  // the base style (zero satellite flicker).
+  useEffect(() => {
+    const map = store.getSnapshot().map;
+    if (!map || !mapLoadedForEffects || mapStyle !== undefined) return;
+    const hasIndependentHybrid =
+      hybridOverlay !== undefined || hybridOpacity !== undefined;
+    if (hasIndependentHybrid) {
+      hybridWasUsedRef.current = true;
+    } else if (!hybridWasUsedRef.current) {
+      return;
+    }
+
+    const applyHybridState = () => {
+      if (typeof map.getLayer !== 'function' || typeof map.getStyle !== 'function') return;
+      const style = map.getStyle();
+      if (!style) return;
+      const targetLayerId = layerType === 'Hybrid' ? VWORLD_BASE_LAYER_ID : VWORLD_HYBRID_LAYER_ID;
+
+      // When both props are cleared back to `undefined`, restore default layer
+      // visibility/opacity (matching RN's unmount of the independent overlay).
+      if (!hasIndependentHybrid) {
+        if (layerType === 'Hybrid' && map.getLayer(VWORLD_BASE_LAYER_ID)) {
+          map.setLayoutProperty(VWORLD_BASE_LAYER_ID, 'visibility', 'visible');
+          map.setPaintProperty(VWORLD_BASE_LAYER_ID, 'raster-opacity', 1);
+        } else if (layerType !== 'Hybrid' && map.getLayer(VWORLD_HYBRID_LAYER_ID)) {
+          map.setLayoutProperty(VWORLD_HYBRID_LAYER_ID, 'visibility', 'none');
+          map.setPaintProperty(VWORLD_HYBRID_LAYER_ID, 'raster-opacity', 1);
+        }
+        return;
+      }
+
+      const visibility: 'visible' | 'none' =
+        layerType === 'Hybrid'
+          ? (hybridOverlay === false ? 'none' : 'visible')
+          : (hybridOverlay ? 'visible' : 'none');
+      const opacity = clampOpacity(hybridOpacity, 1);
+
+      if (layerType !== 'Hybrid' && !map.getLayer(VWORLD_HYBRID_LAYER_ID)) {
+        if (!map.getSource(VWORLD_HYBRID_SOURCE_ID)) {
+          const hybridUrl = getVWorldTileUrl(apiKey, 'Hybrid');
+          map.addSource(VWORLD_HYBRID_SOURCE_ID, {
+            type: 'raster',
+            tiles: [hybridUrl],
+            tileSize: 256,
+            attribution: '공간정보 오픈플랫폼 브이월드',
+            maxzoom: getVWorldMaxZoom('Hybrid'),
+          });
+        }
+        // Insert immediately above the base raster layer so child vector layers
+        // (AdminBoundaryLayer, RouteLine, ClusterLayer, etc.) remain on top.
+        const layers = style.layers ?? [];
+        const baseIdx = layers.findIndex((l) => l.id === VWORLD_BASE_LAYER_ID);
+        const beforeId = baseIdx >= 0 && baseIdx + 1 < layers.length ? layers[baseIdx + 1]?.id : undefined;
+        map.addLayer(
+          {
+            id: VWORLD_HYBRID_LAYER_ID,
+            type: 'raster',
+            source: VWORLD_HYBRID_SOURCE_ID,
+            layout: { visibility },
+            paint: { 'raster-opacity': opacity },
+          },
+          beforeId,
+        );
+        return;
+      }
+
+      if (map.getLayer(targetLayerId)) {
+        map.setLayoutProperty(targetLayerId, 'visibility', visibility);
+        map.setPaintProperty(targetLayerId, 'raster-opacity', opacity);
+      }
+    };
+
+    applyHybridState();
+    map.on('style.load', applyHybridState);
+    return () => {
+      map.off('style.load', applyHybridState);
+    };
+  }, [hybridOverlay, hybridOpacity, layerType, apiKey, mapStyle, mapLoadedForEffects, store]);
 
   const cameraOptionsRef = useRef({ animateCameraChanges, flyToOptions, cameraTarget, cameraTransition, bbox });
   useLayoutEffect(() => {
@@ -903,22 +1024,26 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     fallbackContent = renderFallback(fallback, toLegacyFallbackInfo(activeFailure));
   }
 
+  const apiContextValue = useMemo(() => ({ apiKey }), [apiKey]);
+
   return (
-    <MapStoreContext.Provider value={store}>
-      {activeFailure ? (
-        fallbackContent
-      ) : (
-        <>
-          <div
-            ref={containerRef}
-            className={className}
-            style={style}
-            data-testid="vworld-map-container"
-          />
-          <MapChildren loadingSkeleton={loadingSkeleton}>{children}</MapChildren>
-        </>
-      )}
-    </MapStoreContext.Provider>
+    <VWorldApiContext.Provider value={apiContextValue}>
+      <MapStoreContext.Provider value={store}>
+        {activeFailure ? (
+          fallbackContent
+        ) : (
+          <>
+            <div
+              ref={containerRef}
+              className={className}
+              style={style}
+              data-testid="vworld-map-container"
+            />
+            <MapChildren loadingSkeleton={loadingSkeleton}>{children}</MapChildren>
+          </>
+        )}
+      </MapStoreContext.Provider>
+    </VWorldApiContext.Provider>
   );
 };
 

@@ -1,10 +1,11 @@
-import React, { useRef, useCallback, useMemo, forwardRef, useImperativeHandle, type ComponentProps } from 'react';
+import React, { useRef, useState, useCallback, useMemo, forwardRef, useImperativeHandle, type ComponentProps } from 'react';
 import { View, StyleSheet } from 'react-native';
 import type { NativeSyntheticEvent } from 'react-native';
 import {
   Map,
   Camera,
   GeoJSONSource,
+  RasterSource,
   Layer,
   type MapRef,
   type CameraRef,
@@ -13,10 +14,16 @@ import {
 } from '@maplibre/maplibre-react-native';
 import {
   VWorldMapViewProps,
+  clampOpacity,
   createVWorldStyle,
-  LAYER_PRESETS
+  getVWorldMaxZoom,
+  getVWorldTileUrl,
+  LAYER_PRESETS,
+  VWORLD_HYBRID_LAYER_ID,
+  VWORLD_HYBRID_SOURCE_ID,
 } from 'vworld-map-core';
 import { Marker as VWorldMarker } from './components/Marker';
+import { VWorldNativeCameraStore, VWorldNativeContext } from './vworldNativeContext';
 
 /** Camera padding in px: one value for every side, or per side (missing sides are 0). */
 export type VWorldViewPadding = number | { top?: number; right?: number; bottom?: number; left?: number };
@@ -69,6 +76,8 @@ export const VWorldMapView = forwardRef<VWorldMapHandle, VWorldMapViewNativeProp
   maxZoom,
   maxBounds,
   mapType = 'base',
+  hybridOverlay,
+  hybridOpacity,
   markers = [],
   geojson,
   selectedFeatureId,
@@ -82,6 +91,13 @@ export const VWorldMapView = forwardRef<VWorldMapHandle, VWorldMapViewNativeProp
 }, ref) => {
   const mapRef = useRef<MapRef>(null);
   const cameraRef = useRef<CameraRef>(null);
+  const [cameraStore] = useState(() => new VWorldNativeCameraStore(initialZoom));
+
+  const hasIndependentHybrid =
+    explicitMapStyle === undefined &&
+    (hybridOverlay !== undefined || hybridOpacity !== undefined);
+  const effectiveBaseType =
+    hasIndependentHybrid && mapType === 'hybrid' ? 'satellite' : mapType;
 
   useImperativeHandle(ref, () => ({
     flyTo: ({ center, zoom, durationMs }) =>
@@ -103,7 +119,9 @@ export const VWorldMapView = forwardRef<VWorldMapHandle, VWorldMapViewNativeProp
 
   const mapStyle = useMemo(() => {
     if (explicitMapStyle !== undefined) return explicitMapStyle;
-    const style = createVWorldStyle(apiKey, mapType);
+    // When independent hybrid toggle is used, keep the base style decoupled
+    // from hybridOverlay/hybridOpacity so toggling never reloads native tiles.
+    const style = createVWorldStyle(apiKey, effectiveBaseType);
     if (!tileUrlTransform) return style;
     // Let the app rewrite tile URLs (proxy / token injection) so the raw key
     // never reaches the native tile loader.
@@ -116,7 +134,17 @@ export const VWorldMapView = forwardRef<VWorldMapHandle, VWorldMapViewNativeProp
         ]),
       ),
     };
-  }, [apiKey, mapType, tileUrlTransform, explicitMapStyle]);
+  }, [apiKey, effectiveBaseType, tileUrlTransform, explicitMapStyle]);
+
+  const hybridTileUrl = useMemo(() => {
+    if (!hasIndependentHybrid) return null;
+    const raw = getVWorldTileUrl(apiKey, 'hybrid');
+    return tileUrlTransform ? tileUrlTransform(raw) : raw;
+  }, [apiKey, tileUrlTransform, hasIndependentHybrid]);
+
+  const hybridVisible =
+    mapType === 'hybrid' ? hybridOverlay !== false : Boolean(hybridOverlay);
+  const effectiveHybridOpacity = clampOpacity(hybridOpacity, 1);
 
   const layerMaxZoom = LAYER_PRESETS[mapType]?.maxZoom || 19;
   // An explicit style is not a VWorld layer, so the VWorld layer max does not apply.
@@ -139,81 +167,134 @@ export const VWorldMapView = forwardRef<VWorldMapHandle, VWorldMapViewNativeProp
   }, [onMapPress]);
 
   const handleRegionDidChange = useCallback((event: NativeSyntheticEvent<ViewStateChangeEvent>) => {
+    // v11 ViewStateChangeEvent is a flat object on nativeEvent — there is no
+    // event.geometry/properties, and the fields are zoom/bearing (not
+    // zoomLevel/heading).
+    const { center, zoom, pitch, bearing, bounds } = event.nativeEvent;
+    const mappedBounds = bounds
+      ? { sw: [bounds[0], bounds[1]] as [number, number], ne: [bounds[2], bounds[3]] as [number, number] }
+      : undefined;
+    cameraStore.update({ zoom, bounds: mappedBounds });
+
     if (onCameraChanged) {
-      // v11 ViewStateChangeEvent is a flat object on nativeEvent — there is no
-      // event.geometry/properties, and the fields are zoom/bearing (not
-      // zoomLevel/heading).
-      const { center, zoom, pitch, bearing, bounds } = event.nativeEvent;
       onCameraChanged({
         center: [center[0], center[1]],
         zoom,
         pitch,
         heading: bearing,
         // LngLatBounds is the flat tuple [west, south, east, north].
-        bounds: bounds
-          ? { sw: [bounds[0], bounds[1]], ne: [bounds[2], bounds[3]] }
-          : undefined,
+        bounds: mappedBounds,
       });
     }
-  }, [onCameraChanged]);
+  }, [onCameraChanged, cameraStore]);
+
+  const handleDidFinishLoadingMap = useCallback(() => {
+    if (cameraStore.getSnapshot().bounds) return;
+    const getBounds = (mapRef.current as { getBounds?: () => Promise<number[]> } | null)?.getBounds;
+    if (typeof getBounds !== 'function') return;
+    void getBounds()
+      .then((bounds) => {
+        if (Array.isArray(bounds) && bounds.length === 4 && !cameraStore.getSnapshot().bounds) {
+          cameraStore.update({
+            zoom: cameraStore.getSnapshot().zoom,
+            bounds: { sw: [bounds[0], bounds[1]], ne: [bounds[2], bounds[3]] },
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore if native map unmounted before bounds resolved.
+      });
+  }, [cameraStore]);
+
+  const nativeContextValue = useMemo(
+    () => ({
+      apiKey,
+      tileUrlTransform,
+      cameraStore,
+    }),
+    [apiKey, tileUrlTransform, cameraStore],
+  );
 
   return (
-    <View style={[styles.container, style]}>
-      <Map
-        ref={mapRef}
-        style={styles.map}
-        mapStyle={mapStyle as any}
-        attributionPosition={{ bottom: 8, right: 8 }}
-        onPress={handlePress}
-        onRegionDidChange={handleRegionDidChange}
-        onDidFailLoadingMap={() => onError?.({ message: 'map-load-failed' })}
-      >
-        <Camera
-          ref={cameraRef}
-          initialViewState={{
-            center: initialCenter,
-            zoom: initialZoom,
-          }}
-          minZoom={minZoom}
-          maxZoom={maxZoomLevel}
-          maxBounds={maxBoundsFlat}
-        />
-        
-        {/* Render markers via the package's own Marker so selectedFeatureId
-            and the shared pin styling apply (parity with the web adapter).
-            Forward the per-marker pin props (color/highlighted/zIndex/ariaLabel)
-            so the `markers` convenience prop has full Marker parity (#21). */}
-        {markers.map((marker) => (
-          <VWorldMarker
-            key={marker.id}
-            id={marker.id}
-            lngLat={marker.coordinate}
-            color={marker.color}
-            selected={marker.selected ?? marker.id === selectedFeatureId}
-            highlighted={marker.highlighted}
-            zIndex={marker.zIndex}
-            ariaLabel={marker.ariaLabel}
-            onPress={() => onFeaturePress?.(marker)}
+    <VWorldNativeContext.Provider value={nativeContextValue}>
+      <View style={[styles.container, style]}>
+        <Map
+          ref={mapRef}
+          style={styles.map}
+          mapStyle={mapStyle as any}
+          attributionPosition={{ bottom: 8, right: 8 }}
+          onPress={handlePress}
+          onRegionDidChange={handleRegionDidChange}
+          onDidFinishLoadingMap={handleDidFinishLoadingMap}
+          onDidFailLoadingMap={() => onError?.({ message: 'map-load-failed' })}
+        >
+          <Camera
+            ref={cameraRef}
+            initialViewState={{
+              center: initialCenter,
+              zoom: initialZoom,
+            }}
+            minZoom={minZoom}
+            maxZoom={maxZoomLevel}
+            maxBounds={maxBoundsFlat}
           />
-        ))}
 
-        {/* Render GeoJSON if provided */}
-        {geojson && (
-          <GeoJSONSource id="geojson-source" data={geojson}>
-            <Layer 
-              id="geojson-circle" 
-              type="circle"
-              paint={{
-                'circle-radius': 6,
-                'circle-color': '#ff0000',
-              }} 
+          {hybridTileUrl && (
+            <RasterSource
+              id={VWORLD_HYBRID_SOURCE_ID}
+              tiles={[hybridTileUrl]}
+              tileSize={256}
+              maxzoom={getVWorldMaxZoom('hybrid')}
+            >
+              <Layer
+                id={VWORLD_HYBRID_LAYER_ID}
+                type="raster"
+                layout={{
+                  visibility: hybridVisible ? 'visible' : 'none',
+                }}
+                paint={{
+                  'raster-opacity': effectiveHybridOpacity,
+                }}
+              />
+            </RasterSource>
+          )}
+
+          {/* Render markers via the package's own Marker so selectedFeatureId
+              and the shared pin styling apply (parity with the web adapter).
+              Forward the per-marker pin props (color/highlighted/zIndex/ariaLabel)
+              so the `markers` convenience prop has full Marker parity (#21). */}
+          {markers.map((marker) => (
+            <VWorldMarker
+              key={marker.id}
+              id={marker.id}
+              lngLat={marker.coordinate}
+              color={marker.color}
+              selected={marker.selected ?? marker.id === selectedFeatureId}
+              highlighted={marker.highlighted}
+              zIndex={marker.zIndex}
+              ariaLabel={marker.ariaLabel}
+              onPress={() => onFeaturePress?.(marker)}
             />
-          </GeoJSONSource>
-        )}
+          ))}
 
-        {children}
-      </Map>
-    </View>
+          {/* Render GeoJSON if provided */}
+          {geojson && (
+            <GeoJSONSource id="geojson-source" data={geojson}>
+              <Layer 
+                id="geojson-circle" 
+                type="circle"
+                paint={{
+                  'circle-radius': 6,
+                  'circle-color': '#ff0000',
+                }} 
+              />
+            </GeoJSONSource>
+          )}
+
+          {children}
+        </Map>
+      </View>
+    </VWorldNativeContext.Provider>
   );
 });
 

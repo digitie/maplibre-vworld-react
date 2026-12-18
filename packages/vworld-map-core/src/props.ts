@@ -38,6 +38,14 @@ export interface VWorldMapViewProps {
   maxBounds?: { ne: [number, number]; sw: [number, number] };
   mapType?: VWorldMapType;
   /**
+   * Independent Hybrid label overlay toggle. When provided on a non-hybrid
+   * basemap (e.g. `satellite`), toggles the Hybrid label layer without
+   * reloading the base imagery style.
+   */
+  hybridOverlay?: boolean;
+  /** Hybrid label overlay opacity (0..1). @default 1 */
+  hybridOpacity?: number;
+  /**
    * Rewrite each VWorld tile URL before the map requests it — e.g. route
    * requests through your own proxy that injects a short-lived token, so the
    * raw `apiKey` is never bundled into client tile requests or native logs.

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   marker:
-    name: Linux / Node 22.22.2 / npm 11.19.1
+    name: Linux / Node 26.13.1 / npm 12.0.1
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -25,14 +25,14 @@ jobs:
       CI: 'true'
       TURBO_TELEMETRY_DISABLED: '1'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: '22.22.2'
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: package-lock.json
 
@@ -47,11 +47,11 @@ jobs:
           } >> "$GITHUB_ENV"
           mkdir -p "$CI_ARTIFACTS"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(node --version)" = 'v22.22.2'
-          npm install --prefix "$RUNNER_TEMP/marker-ci-tools" --no-package-lock --ignore-scripts npm@11.19.1
+          test "$(node --version)" = 'v26.13.1'
+          npm install --prefix "$RUNNER_TEMP/marker-ci-tools" --no-package-lock --ignore-scripts npm@12.0.1
           printf '%s\n' "$RUNNER_TEMP/marker-ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
           export PATH="$RUNNER_TEMP/marker-ci-tools/node_modules/.bin:$PATH"
-          test "$(npm --version)" = '11.19.1'
+          test "$(npm --version)" = '12.0.1'
           {
             git rev-parse HEAD
             node --version

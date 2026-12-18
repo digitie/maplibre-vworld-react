@@ -2,9 +2,20 @@ import * as maplibregl from 'maplibre-gl';
 import type { ErrorEvent, StyleSpecification, AddProtocolAction } from 'maplibre-gl';
 import {
   createVWorldStyle,
+  createVWorldOverseasSatelliteStyle as coreCreateVWorldOverseasSatelliteStyle,
   getVWorldTileUrl as coreGetVWorldTileUrl,
   getVWorldMaxZoom as coreGetVWorldMaxZoom,
+  getVWorldOverseasSatelliteUrl,
+  redactVWorldUrl as coreRedactVWorldUrl,
+  isVWorldTileError as coreIsVWorldTileError,
+  VWORLD_OVERSEAS_SATELLITE_MAX_ZOOM,
+  VWORLD_HYBRID_LAYER_ID,
+  VWORLD_HYBRID_SOURCE_ID,
+  VWORLD_BASE_LAYER_ID,
   type VWorldMapType,
+  type VWorldStyleOptions,
+  type VWorldOverseasSatelliteCategory,
+  type VWorldOverseasSatelliteOptions,
 } from 'vworld-map-core';
 import { parseVWorldTileRequest } from './vworldTileRequest.js';
 
@@ -123,9 +134,6 @@ const LAYER_TYPE_TO_MAP_TYPE: Record<VWorldLayerType, VWorldMapType> = {
   Satellite: 'satellite',
 };
 
-const TRANSIENT_TILE_ERROR_STATUSES = new Set([404, 408, 429, 500, 502, 503, 504]);
-const VWORLD_WMTS_PATH = /(\/req\/wmts\/1\.0\.0\/)([^/?#]+)(\/)/;
-
 /**
  * MapLibre `error.error` value shape when the failure comes from a resource
  * loader (tile fetch, style fetch, image fetch). MapLibre attaches `status` /
@@ -135,6 +143,27 @@ export interface VWorldResourceError extends Error {
   status?: number;
   statusText?: string;
   url?: string;
+}
+
+export {
+  getVWorldOverseasSatelliteUrl,
+  VWORLD_OVERSEAS_SATELLITE_MAX_ZOOM,
+  VWORLD_HYBRID_LAYER_ID,
+  VWORLD_HYBRID_SOURCE_ID,
+  VWORLD_BASE_LAYER_ID,
+  type VWorldStyleOptions,
+  type VWorldOverseasSatelliteCategory,
+  type VWorldOverseasSatelliteOptions,
+};
+
+/**
+ * Build a MapLibre {@link StyleSpecification} for a VWorld Overseas Satellite
+ * Theme (36 themes across `cities` and `disaster`).
+ */
+export function getVWorldOverseasSatelliteStyle(
+  options: VWorldOverseasSatelliteOptions & { includeBaseSatellite?: boolean },
+): StyleSpecification {
+  return coreCreateVWorldOverseasSatelliteStyle(options) as unknown as StyleSpecification;
 }
 
 /**
@@ -172,8 +201,7 @@ export function getVWorldMaxZoom(layerType: VWorldLayerType): number {
 export function redactVWorldUrl(url: string): string;
 export function redactVWorldUrl(url: string | undefined): string | undefined;
 export function redactVWorldUrl(url: string | undefined): string | undefined {
-  if (url === undefined) return undefined;
-  return url.replace(VWORLD_WMTS_PATH, '$1***$3');
+  return coreRedactVWorldUrl(url);
 }
 
 /**
@@ -183,17 +211,13 @@ export function redactVWorldUrl(url: string | undefined): string | undefined {
  */
 export function isVWorldTileError(event: ErrorEvent): boolean {
   const error = event.error as VWorldResourceError | undefined;
-  const message = error?.message?.toLowerCase() ?? '';
   const sourceId = (event as { sourceId?: unknown }).sourceId;
-  const url = error?.url ?? '';
-
-  return (
-    (typeof sourceId === 'string' && sourceId.startsWith('vworld')) ||
-    url.includes('/req/wmts/') ||
-    message.includes('tile') ||
-    message.includes('failed to fetch') ||
-    TRANSIENT_TILE_ERROR_STATUSES.has(error?.status ?? 0)
-  );
+  return coreIsVWorldTileError({
+    message: error?.message,
+    status: error?.status,
+    url: error?.url,
+    sourceId: typeof sourceId === 'string' ? sourceId : undefined,
+  });
 }
 
 /**
@@ -201,7 +225,11 @@ export function isVWorldTileError(event: ErrorEvent): boolean {
  * VWorld layer. For `Hybrid`, the satellite imagery is laid down first and
  * the hybrid label tiles are stacked on top.
  */
-export function getVWorldStyle(apiKey: string, layerType: VWorldLayerType): StyleSpecification {
+export function getVWorldStyle(
+  apiKey: string,
+  layerType: VWorldLayerType,
+  options?: VWorldStyleOptions,
+): StyleSpecification {
   // Delegate to core so the VWorld style is constructed in exactly one place.
   // Core returns a structurally-compatible raster style (MapLibre-free, per
   // AGENTS.md rule 3) which we surface as a StyleSpecification at the web
@@ -209,5 +237,6 @@ export function getVWorldStyle(apiKey: string, layerType: VWorldLayerType): Styl
   return createVWorldStyle(
     apiKey,
     LAYER_TYPE_TO_MAP_TYPE[layerType],
+    options,
   ) as unknown as StyleSpecification;
 }

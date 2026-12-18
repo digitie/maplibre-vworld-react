@@ -71,7 +71,9 @@ export function Map() {
 }
 ```
 
-웹은 마커(`Marker` / `PinMarker` / `MakiMarker` / `PriceMarker` / `PlaceMarker` / `WeatherMarker` …), 레이어(`ClusterLayer` / `RouteLine` / `PolygonArea`), `Popup`, `MapContextMenu`, zod 스키마, `useMap` 계열 hook 등 전체 프리미티브를 제공한다.
+웹은 마커(`Marker` / `PinMarker` / `MakiMarker` / `PriceMarker` / `PlaceMarker` / `WeatherMarker` …), 레이어(`ClusterLayer` / `RouteLine` / `PolygonArea` / `AdminBoundaryLayer`), `Popup`, `MapContextMenu`, `hybridOverlay`/`hybridOpacity` 독립 토글, 해외 위성영상 테마 빌더(`getVWorldOverseasSatelliteUrl`/`getVWorldOverseasSatelliteStyle`), zod 스키마, `useMap` 계열 hook 등 전체 프리미티브를 제공한다.
+
+RN은 `VWorldMapView`(`hybridOverlay`/`hybridOpacity` 포함) 외에 `Marker` / `Popup` / `PlaceMarker` / `PriceMarker` / `WeatherMarker` / `RouteLine` / `PolygonArea` / `AdminBoundaryLayer` / `ClusterLayer`, 해외 위성영상 테마 빌더, 그리고 `redactVWorldUrl` / `isVWorldTileError` 헬퍼를 제공한다. 상세 사용법은 [docs/2026-12-19-vworld-extensions-guide.md](docs/2026-12-19-vworld-extensions-guide.md) 및 [SKILL.md](SKILL.md)를 참고한다.
 
 ### 지도를 표시할 수 없을 때 — `errorFallback` (web 1.1.0)
 

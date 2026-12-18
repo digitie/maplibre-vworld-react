@@ -26,8 +26,8 @@ export default defineConfig({
     timeout: 120_000,
     env: {
       // Dummy key so VWorldMapView mounts MapLibre instead of the missing-key
-      // fallback. Never a real key (AGENTS.md).
-      VITE_VWORLD_API_KEY: 'e2e-dummy-key',
+      // fallback. Never a real key (AGENTS.md). Live E2E may override via env.
+      VITE_VWORLD_API_KEY: process.env.VITE_VWORLD_API_KEY || 'e2e-dummy-key',
     },
   },
   projects: [

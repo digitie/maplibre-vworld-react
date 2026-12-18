@@ -5,3 +5,4 @@ export * from './geometryTypes';
 export * from './layerPresets';
 export * from './redact';
 export * from './mapError';
+export * from './adminBoundary';

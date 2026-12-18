@@ -17,6 +17,7 @@ export const __cameraSpies = {
 export const Map = host('Map');
 export const Marker = host('Marker');
 export const GeoJSONSource = host('GeoJSONSource');
+export const RasterSource = host('RasterSource');
 export const Layer = host('Layer');
 
 export const Camera = React.forwardRef((props: any, ref: any) => {

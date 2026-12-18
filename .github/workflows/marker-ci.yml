@@ -106,7 +106,13 @@ jobs:
           const consumer = process.env.CONSUMER_DIR;
           const artifacts = process.env.CI_ARTIFACTS;
           mkdirSync(consumer);
-          const packed = (name) => join(artifacts, 'tarballs', JSON.parse(readFileSync(join(artifacts, `pack-${name}.json`)))[0].filename);
+          const unwrapPack = (raw) => {
+            const p = JSON.parse(raw);
+            if (Array.isArray(p)) return p[0];
+            if (p && typeof p.filename === 'string') return p;
+            return Object.values(p)[0];
+          };
+          const packed = (name) => join(artifacts, 'tarballs', unwrapPack(readFileSync(join(artifacts, `pack-${name}.json`), 'utf8')).filename);
           writeFileSync(join(consumer, 'package.json'), JSON.stringify({
             name: 'marker-ci-consumer', private: true, type: 'module',
             dependencies: {

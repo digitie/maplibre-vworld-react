@@ -66,5 +66,6 @@ class Control {}
 export class NavigationControl extends Control {}
 export class GeolocateControl extends Control {}
 export class ScaleControl extends Control {}
-export function addProtocol() {}
+export const protocols = new globalThis.Map();
+export function addProtocol(name, handler) { protocols.set(name, handler); }
 export function removeProtocol() {}

@@ -74,9 +74,11 @@ const vworldProtocolHandler: AddProtocolAction = async (params, abortController)
 
   const monitor = mapId ? protocolMonitors.get(mapId) : undefined;
   let status: number | undefined;
+  let reason: 'network' | 'http' | 'xml' | 'decode' = 'network';
   try {
     const response = await fetch(realUrl, { signal: abortController.signal });
     if (!response.ok) {
+      reason = 'http';
       status = response.status;
       throw new Error(`HTTP error ${response.status}: ${response.statusText}`);
     }
@@ -92,12 +94,14 @@ const vworldProtocolHandler: AddProtocolAction = async (params, abortController)
       if (body.includes('ExceptionReport') && body.includes('서비스 제공영역이 아닙니다')) {
         return { data: await getFallbackImageData(fallbackUrl, label) };
       }
+      reason = 'xml';
       throw new Error('VWorld returned an unexpected XML tile response');
     }
     // 대체 이미지와 정상 타일의 MapLibre 완료 이벤트는 동일하다.
     // 감지 중에는 원본만 여기서 디코딩하고 결과를 MapLibre에 그대로 넘긴다.
     if (monitor) {
       const blob = await response.blob();
+      reason = 'decode';
       let data: ImageBitmap | HTMLImageElement;
       if (typeof createImageBitmap === 'function') {
         data = await createImageBitmap(blob);
@@ -106,7 +110,11 @@ const vworldProtocolHandler: AddProtocolAction = async (params, abortController)
         data.src = URL.createObjectURL(blob);
         try { await data.decode(); } finally { URL.revokeObjectURL(data.src); }
       }
-      if (!abortController.signal.aborted) monitor(true);
+      if (abortController.signal.aborted) {
+        if ('close' in data) data.close();
+        abortController.signal.throwIfAborted();
+      }
+      monitor(true);
       return { data };
     }
     const data = await response.arrayBuffer();
@@ -116,8 +124,9 @@ const vworldProtocolHandler: AddProtocolAction = async (params, abortController)
     monitor?.(false, status);
     
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('vworld-tile-error', { 
-        detail: { url: realUrl, error, mapId } 
+      // 전역 이벤트에는 요청 URL(키·위치)과 원본 오류를 싣지 않는다.
+      window.dispatchEvent(new CustomEvent('vworld-tile-error', {
+        detail: { mapId, status, reason },
       }));
     }
 

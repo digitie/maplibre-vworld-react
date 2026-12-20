@@ -503,3 +503,49 @@ test('지도 교체 전 실패 다섯 번과 지연된 원본 응답은 새 지�
   fail(source);
   assert.deepEqual(events, ['disposed', 'degraded']);
 });
+
+test('손상 타일은 전역·앱 오류에 키와 위치를 남기지 않고 취소된 디코딩만 닫는다', async (t) => {
+  const { protocols } = await import('maplibre-gl');
+  const saved = { window: globalThis.window, createImageBitmap: globalThis.createImageBitmap };
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete globalThis[name];
+      else globalThis[name] = value;
+    }
+  });
+  globalThis.document = new EventTarget();
+  globalThis.window = new EventTarget();
+  const details = [];
+  const errors = [];
+  window.addEventListener('vworld-tile-error', (e) => details.push(e.detail));
+  await render({ apiKey: 'sample', unsupportedTileFallback: { label: 'test' },
+    onError: (e) => errors.push(e), onBasemapStatus: () => {} });
+  const handler = protocols.get('vworld');
+  const template = instances[0].options.style.sources['vworld-base'].tiles[0];
+  const url = template.replace('{z}/{y}/{x}', '12/1551/3491');
+  const mapId = new URL(url).searchParams.get('mapId');
+  t.mock.method(globalThis, 'fetch', async () => new Response('broken'));
+  globalThis.createImageBitmap = async () => { throw new Error(url); };
+  await handler({ url }, new AbortController());
+  assert.deepEqual(details, [{ mapId, status: undefined, reason: 'decode' }]);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].error.message, 'VWorld tile request failed');
+  assert.equal('url' in errors[0].error, false);
+  let closed = 0;
+  const bitmap = { close: () => closed++ };
+  const controller = new AbortController();
+  globalThis.createImageBitmap = async () => { controller.abort(); return bitmap; };
+  await assert.rejects(handler({ url }, controller), { name: 'AbortError' });
+  assert.equal(closed, 1);
+  globalThis.createImageBitmap = async () => bitmap;
+  const result = await handler({ url }, new AbortController());
+  assert.equal(result.data, bitmap);
+  assert.equal(closed, 1);
+  assert.equal(details.length, 1);
+  assert.equal(errors.length, 1);
+  globalThis.fetch.mock.mockImplementation(async () => new Response('', { status: 503, statusText: url }));
+  await handler({ url }, new AbortController());
+  assert.deepEqual(details[1], { mapId, status: 503, reason: 'http' });
+  assert.equal(errors[1].error.status, 503);
+  assert.equal(errors[1].error.message, 'VWorld tile request failed');
+});

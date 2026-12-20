@@ -508,23 +508,13 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   useEffect(() => {
     if (!unsupportedTileFallback) return;
     const handleCustomTileError = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (customEvent.detail.mapId !== mapId) return;
-      const handler = onErrorRef.current;
-      if (handler) {
-        // `isVWorldTileError` / VWorldResourceError type `status` as a number
-        // and test it against a Set<number>, so the regex capture (a string)
-        // must be coerced or the transient-status branch never matches.
-        const statusMatch = customEvent.detail.error?.message?.match(/HTTP error (\d+)/);
-        const fakeErrorEvent = {
-          type: 'error',
-          error: Object.assign(new Error(customEvent.detail.error?.message ?? 'Tile fetch error'), {
-            url: customEvent.detail.url,
-            status: statusMatch ? Number(statusMatch[1]) : undefined,
-          }),
-        } as unknown as maplibregl.ErrorEvent;
-        handler(fakeErrorEvent);
-      }
+      const detail = (e as CustomEvent).detail;
+      if (detail?.mapId !== mapId) return;
+      const status = typeof detail.status === 'number' ? detail.status : undefined;
+      onErrorRef.current?.({
+        type: 'error',
+        error: Object.assign(new Error('VWorld tile request failed'), { status }),
+      } as maplibregl.ErrorEvent);
     };
     window.addEventListener('vworld-tile-error', handleCustomTileError);
     return () => window.removeEventListener('vworld-tile-error', handleCustomTileError);

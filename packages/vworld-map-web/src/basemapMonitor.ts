@@ -73,6 +73,10 @@ export function monitorBasemap(
     schedule();
     // eslint-disable-next-line no-console
     console.warn('[VWorldMap] basemap', transition.status);
+    publish(transition);
+  }
+
+  function publish(transition: Omit<VWorldBasemapStatus, 'retry'>) {
     try {
       notify({ ...transition, retry });
     } catch {
@@ -97,11 +101,13 @@ export function monitorBasemap(
   map.on('sourcedata', onData);
   doc.addEventListener('visibilitychange', schedule);
   return () => {
+    if (disposed) return;
     disposed = true;
     clearTimeout(timer);
     protocolMonitors.delete(mapId);
     map.off('error', onError);
     map.off('sourcedata', onData);
     doc.removeEventListener('visibilitychange', schedule);
+    publish({ status: 'disposed', since: Date.now(), failures: 0 });
   };
 }

@@ -1,8 +1,10 @@
 /** 바탕지도 상태가 바뀔 때만 전달한다. since는 전이 시각(Unix 밀리초). */
 export interface VWorldBasemapStatus {
-  status: 'degraded' | 'ok';
+  /** disposed는 이전 감지기 종료이며 서비스 복구가 아니다. */
+  status: 'degraded' | 'ok' | 'disposed';
   since: number;
   failures: number;
+  /** 감지기마다 고유하다. 종료 시 같은 함수를 전달하며 이후에는 동작하지 않는다. */
   retry: () => void;
 }
 

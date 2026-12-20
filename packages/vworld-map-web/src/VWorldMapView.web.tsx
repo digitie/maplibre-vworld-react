@@ -444,7 +444,12 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   const stableOnIdle = useEvent(onIdle);
 
   const observeBasemap = !!onBasemapStatus && mapStyle === undefined;
-  const reportBasemap = useEvent(onBasemapStatus);
+  // 기존 감지기 정리 후 새 콜백을 연결한다. prop 제거 시에도 이전 구독자가
+  // disposed를 받아야 하며 콜백 참조만 바뀌면 감지기를 유지한다.
+  const basemapCallback = useRef(onBasemapStatus);
+  useEffect(() => {
+    basemapCallback.current = onBasemapStatus;
+  }, [onBasemapStatus]);
   const observingRef = useRef(observeBasemap);
   const onErrorRef = useRef(onError);
   useLayoutEffect(() => {
@@ -769,8 +774,8 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     const map = store.getSnapshot().map;
     if (!map) return;
     return monitorBasemap(map, mapId, containerRef.current?.ownerDocument ?? document,
-      { basemapFailureThreshold, basemapFailureWindowMs }, reportBasemap);
-  }, [store, shouldMountMap, mountAttempt, observeBasemap, mapId, reportBasemap,
+      { basemapFailureThreshold, basemapFailureWindowMs }, (event) => basemapCallback.current?.(event));
+  }, [store, shouldMountMap, mountAttempt, observeBasemap, mapId, apiKey, layerType,
     basemapFailureThreshold, basemapFailureWindowMs]);
 
   // Built-in controls are added in dedicated effects (not the one-shot mount

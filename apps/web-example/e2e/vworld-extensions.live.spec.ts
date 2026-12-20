@@ -71,3 +71,61 @@ test.describe('VWorld Live API E2E', () => {
     expect(pageErrors).toEqual([]);
   });
 });
+
+for (const mode of ['native', 'protocol']) {
+  test(`실제 타일 로드 후 연결 단절과 복구 (${mode})`, async ({ page, context }) => {
+    test.skip(!LIVE_ENABLED, 'VWorld 라이브 키 필요');
+    // 브라우저 캐시에서 타일을 꺼내면 오프라인 전환을 확인할 수 없다.
+    await page.route('https://api.vworld.kr/req/wmts/**', (route) => route.continue());
+    await page.goto('/extensions-regression.html?outage=' + mode);
+    await expect(page.getByTestId('map-marker')).toBeVisible({ timeout: 15_000 });
+    const transitions = page.getByTestId('transitions');
+    await expect(transitions).toBeEmpty();
+    // 마커는 타일이 실패해도 표시된다. 실제 원본 이미지와 타일 디코딩 완료를 모두 확인한다.
+    const image = page.waitForResponse((res) =>
+      res.url().includes('/Satellite/') && res.status() === 200 &&
+      res.headers()['content-type']?.startsWith('image/'));
+    await page.evaluate(() => {
+      const map = window.__extMap!;
+      return new Promise<void>((resolve) => {
+        const loaded = (e: { sourceId: string; tile?: { state: string } }) => {
+          if (e.sourceId !== 'vworld-base' || e.tile?.state !== 'loaded') return;
+          map.off('sourcedata', loaded);
+          resolve();
+        };
+        map.on('sourcedata', loaded);
+        map.refreshTiles('vworld-base');
+      });
+    });
+    await image;
+    await page.waitForFunction(() => window.__extMap!.areTilesLoaded());
+    await context.setOffline(true);
+    try {
+      await page.evaluate(() => window.__extMap!.refreshTiles('vworld-base'));
+      await expect(transitions).toHaveText('degraded');
+      await page.waitForFunction(() => window.__extMap!.areTilesLoaded());
+    } finally {
+      await context.setOffline(false);
+    }
+    await expect(transitions).toHaveText('degraded,ok', { timeout: 18_000 });
+  });
+}
+
+for (const mode of ['native', 'protocol']) {
+  test(`해외 위성 제공 범위 밖 XML은 장애가 아니다 (${mode})`, async ({ page }) => {
+    test.skip(!LIVE_ENABLED, 'VWorld 라이브 키 필요');
+    let xml = 0;
+    page.on('response', (res) => {
+      if (res.url().includes('/Satellite/') && res.headers()['content-type']?.includes('xml')) xml++;
+    });
+    await page.goto('/extensions-regression.html?outage=' + mode);
+    await expect(page.getByTestId('map-marker')).toBeVisible({ timeout: 15_000 });
+    await page.evaluate(async () => {
+      const map = window.__extMap!;
+      map.jumpTo({ center: [141.1, 38.1], zoom: 10 });
+      await map.once('idle');
+    });
+    expect(xml).toBeGreaterThanOrEqual(8);
+    await expect(page.getByTestId('transitions')).toBeEmpty();
+  });
+}

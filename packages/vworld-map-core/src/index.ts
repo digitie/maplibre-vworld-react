@@ -6,3 +6,4 @@ export * from './layerPresets';
 export * from './redact';
 export * from './mapError';
 export * from './adminBoundary';
+export * from './basemapStatus';

@@ -1,6 +1,6 @@
 {
   "name": "vworld-map-web",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -23,7 +23,7 @@
   "dependencies": {
     "supercluster": "^8.0.1",
     "use-supercluster": "^1.2.0",
-    "vworld-map-core": "1.1.0",
+    "vworld-map-core": "1.2.0",
     "zod": "4.6.7"
   },
   "peerDependencies": {

@@ -10,17 +10,21 @@ import {
   getVWorldTileUrl,
   redactVWorldUrl,
   registerVWorldProtocol,
+  observeRasterRequests,
   VWORLD_BASE_LAYER_ID,
   VWORLD_HYBRID_LAYER_ID,
   VWORLD_HYBRID_SOURCE_ID,
   type VWorldLayerType,
 } from './vworld.js';
+import { isBasemapTile, monitorBasemap } from './basemapMonitor.js';
 import { MapStore } from './store/mapStore.js';
 import { MapStoreContext, useEvent, useMapLoaded } from './store/hooks.js';
 import { VWorldApiContext } from './vworldApiContext.js';
 import {
   clampOpacity,
   isRetryableMapError,
+  type BasemapDetectionOptions,
+  type VWorldBasemapStatus,
   type VWorldMapErrorCode,
   type VWorldMapErrorState,
 } from 'vworld-map-core';
@@ -71,7 +75,9 @@ export interface MapInteractionContext {
  * are passed through unchanged so consumers can read MapLibre-typed fields
  * without unwrapping a custom envelope.
  */
-export interface VWorldMapViewProps {
+export interface VWorldMapViewProps extends BasemapDetectionOptions {
+  /** 엔진 바탕지도 장애·복구 전이. 사용자 mapStyle은 제외한다. */
+  onBasemapStatus?: (state: VWorldBasemapStatus) => void;
   /**
    * VWorld API Key. If empty or whitespace-only, {@link VWorldMapViewProps.fallback}
    * is rendered instead of mounting MapLibre unless mapStyle is provided.
@@ -395,6 +401,9 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   onZoomEnd,
   onIdle,
   onError,
+  onBasemapStatus,
+  basemapFailureThreshold,
+  basemapFailureWindowMs,
   transformRequest,
   fallback,
   errorFallback,
@@ -435,8 +444,17 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   const stableOnZoomEnd = useEvent(onZoomEnd);
   const stableOnIdle = useEvent(onIdle);
 
+  const observeBasemap = !!onBasemapStatus && mapStyle === undefined;
+  // 기존 감지기 정리 후 새 콜백을 연결한다. prop 제거 시에도 이전 구독자가
+  // disposed를 받아야 하며 콜백 참조만 바뀌면 감지기를 유지한다.
+  const basemapCallback = useRef(onBasemapStatus);
+  useEffect(() => {
+    basemapCallback.current = onBasemapStatus;
+  }, [onBasemapStatus]);
+  const observingRef = useRef(observeBasemap);
   const onErrorRef = useRef(onError);
   useLayoutEffect(() => {
+    observingRef.current = observeBasemap;
     onErrorRef.current = onError;
   });
 
@@ -491,23 +509,13 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   useEffect(() => {
     if (!unsupportedTileFallback) return;
     const handleCustomTileError = (e: Event) => {
-      const customEvent = e as CustomEvent;
-      if (customEvent.detail.mapId !== mapId) return;
-      const handler = onErrorRef.current;
-      if (handler) {
-        // `isVWorldTileError` / VWorldResourceError type `status` as a number
-        // and test it against a Set<number>, so the regex capture (a string)
-        // must be coerced or the transient-status branch never matches.
-        const statusMatch = customEvent.detail.error?.message?.match(/HTTP error (\d+)/);
-        const fakeErrorEvent = {
-          type: 'error',
-          error: Object.assign(new Error(customEvent.detail.error?.message ?? 'Tile fetch error'), {
-            url: customEvent.detail.url,
-            status: statusMatch ? Number(statusMatch[1]) : undefined,
-          }),
-        } as unknown as maplibregl.ErrorEvent;
-        handler(fakeErrorEvent);
-      }
+      const detail = (e as CustomEvent).detail;
+      if (detail?.mapId !== mapId) return;
+      const status = typeof detail.status === 'number' ? detail.status : undefined;
+      onErrorRef.current?.({
+        type: 'error',
+        error: Object.assign(new Error('VWorld tile request failed'), { status }),
+      } as maplibregl.ErrorEvent);
     };
     window.addEventListener('vworld-tile-error', handleCustomTileError);
     return () => window.removeEventListener('vworld-tile-error', handleCustomTileError);
@@ -605,7 +613,7 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
         minZoom,
         maxZoom: effectiveMaxZoom,
         maxBounds,
-        transformRequest,
+        transformRequest: observeBasemap ? observeRasterRequests(transformRequest) : transformRequest,
       });
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
@@ -689,13 +697,16 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
       console.warn(`[VWorldMap] ${redactVWorldUrl(rawMessage)}`, redacted);
     };
     const handleError = (event: maplibregl.ErrorEvent) => {
+      if (event.error instanceof Error && event.error.name === 'VWorldCoverageError') return;
       const handler = onErrorRef.current;
       try {
         if (handler) {
           handler(event);
           return;
         }
-        logMapError(event);
+        if (!observingRef.current || !isBasemapTile(event)) {
+          logMapError(event);
+        }
       } finally {
         if (
           !loaded &&
@@ -750,6 +761,15 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shouldMountMap, mountAttempt]);
 
+  useEffect(() => {
+    if (!observeBasemap || !shouldMountMap) return;
+    const map = store.getSnapshot().map;
+    if (!map) return;
+    return monitorBasemap(map, mapId, containerRef.current?.ownerDocument ?? document,
+      { basemapFailureThreshold, basemapFailureWindowMs }, (event) => basemapCallback.current?.(event));
+  }, [store, shouldMountMap, mountAttempt, observeBasemap, mapId, apiKey, layerType,
+    basemapFailureThreshold, basemapFailureWindowMs]);
+
   // Built-in controls are added in dedicated effects (not the one-shot mount
   // effect) so toggling the `navigation` / `geolocate` / `scale` props after
   // mount actually adds/removes the control instead of being ignored.
@@ -791,8 +811,8 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   useEffect(() => {
     const map = store.getSnapshot().map;
     if (!map || !mapLoadedForEffects) return;
-    map.setTransformRequest(transformRequest ?? null);
-  }, [transformRequest, mapLoadedForEffects, store]);
+    map.setTransformRequest(observeBasemap ? observeRasterRequests(transformRequest) : transformRequest ?? null);
+  }, [transformRequest, observeBasemap, mapLoadedForEffects, store]);
 
   // Apply style changes (apiKey / layerType) to the existing map.
   useEffect(() => {

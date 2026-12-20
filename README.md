@@ -75,6 +75,42 @@ export function Map() {
 
 RN은 `VWorldMapView`(`hybridOverlay`/`hybridOpacity` 포함) 외에 `Marker` / `Popup` / `PlaceMarker` / `PriceMarker` / `WeatherMarker` / `RouteLine` / `PolygonArea` / `AdminBoundaryLayer` / `ClusterLayer`, 해외 위성영상 테마 빌더, 그리고 `redactVWorldUrl` / `isVWorldTileError` 헬퍼를 제공한다. 상세 사용법은 [docs/2026-12-19-vworld-extensions-guide.md](docs/2026-12-19-vworld-extensions-guide.md) 및 [SKILL.md](SKILL.md)를 참고한다.
 
+### 바탕지도 장애 감지와 복구 (web 1.2.0)
+
+`onBasemapStatus`를 지정하면 기본 스타일의 배경·위성·하이브리드 타일을 관찰한다.
+지도와 마커는 유지된다. 안내는 지도를 가리지 않도록 같은 컨테이너의 형제 요소로 둔다.
+
+```tsx
+import { useState } from 'react';
+import { VWorldMapView, type VWorldBasemapStatus } from 'vworld-map-web';
+
+function MapPanel({ apiKey }: { apiKey: string }) {
+  const [state, setState] = useState<VWorldBasemapStatus>();
+  return (
+    <div style={{ height: 400, position: 'relative' }}>
+      <VWorldMapView apiKey={apiKey} onBasemapStatus={setState} />
+      {state?.status === 'degraded' && (
+        <div role="status" style={{ position: 'absolute', top: 8, left: 8 }}>
+          바탕지도 서비스가 일시 중단되었습니다.
+          <button type="button" onClick={state.retry}>다시 불러오기</button>
+        </div>
+      )}
+    </div>
+  );
+}
+```
+
+- 장애는 `degraded`, 복구는 `ok`로 전이마다 한 번씩 알린다. `since`는 전이 시각(Unix 밀리초), `failures`는 해당 구간의 실패 수다. URL과 키는 전달하지 않는다.
+- 감지기를 종료할 때는 장애 여부와 무관하게 `disposed`를 한 번 보낸다. 지도 제거, `layerType`·키·감지 기준 변경, `mapStyle` 지정, 콜백 제거가 해당한다. 콜백 참조만 바뀌면 감지기는 유지된다.
+- `disposed`의 `since`는 종료 시각이고 `failures`는 0이다. `retry`는 감지기마다 고유하며 종료된 감지기의 함수는 동작하지 않는다. 보관한 장애와 같은 `retry`의 종료 이벤트를 받으면 안내와 닫기 상태를 지우고 복구 통계는 남기지 않는다.
+- 연속 8회 실패(`basemapFailureThreshold`) 또는 최근 30초(`basemapFailureWindowMs`) 동안 6건 이상 중 80% 이상 실패하면 장애로 본다. 연속 3회 성공하거나 구간의 절반 이상이 성공하면 해제한다. 장애 전 성공은 복구에 쓰지 않고 해제 후 10초간 재진입을 막는다. 그동안 쌓인 실패는 10초가 끝날 때 화면 이동 없이도 다시 평가한다.
+- 네트워크·이미지 디코딩 오류(공지 HTML 포함), 408·429·5xx를 센다. 401·403·404, 취소, 앱 소스, 직접 지정한 `mapStyle`은 제외한다. `unsupportedTileFallback`의 대체 이미지는 성공으로 세지 않는다.
+- 감지 중 기본 WMTS 응답의 제공 영역 밖 XML은 실패에서 제외한다. 앱이 `transformRequest`로 다른 URL로 바꾼 요청의 응답 처리는 앱이 맡는다.
+- 대체 타일 경로의 `vworld-tile-error` 전역 이벤트에는 `mapId`, HTTP `status`(있는 경우), 고정 `reason`만 보낸다. 해당 `onError`의 `error`에는 고정 메시지와 상태 코드만 제공한다. 기존 URL로 타일별 장애를 계산하는 경우 `onBasemapStatus`로 전환한다.
+- `retry()`는 장애 중 해당 지도의 바탕지도만 갱신한다. 10초부터 최대 5분까지 대기 간격을 두 배씩 늘려 자동 재시도한다. 숨은 탭에서는 집계와 재시도를 멈춘다.
+- `vworld-map-core`·`vworld-map-web`·`vworld-map-rn`의 버전을 1.2.0으로 맞춘다. RN에 장애 콜백은 추가하지 않았다.
+- 행정구역 URL 빌더는 비어 있지 않은 `codes`에서 유효한 코드가 하나도 남지 않으면 예외를 낸다. 빈 목록과 생략은 코드 필터를 쓰지 않는다.
+
 ### 지도를 표시할 수 없을 때 — `errorFallback` (web 1.1.0)
 
 라이브러리는 실패를 작은 고정 코드 집합으로 분류만 하고, 문구·디자인은 소비자(예: kor-travel-common 공통 오버레이)가 맡는다.
@@ -103,7 +139,7 @@ import { VWorldMapView, isRetryableMapError } from 'vworld-map-web';
 - `retry()`는 이미 제거된(`map.remove()`·리스너·타이머 해제) 실패 지도 대신 새 지도를 만든다. `retryable`이 `false`면 no-op이고, 그 retry를 받은 실패가 더는 현재 실패가 아니면(회복·다른 실패) 역시 no-op이다. 실패 중 `apiKey`/`layerType`/`mapStyle`가 바뀌어도 새로 시도한다.
 - **`errorFallback`을 주지 않으면(`undefined`·`null`) 동작은 1.0.x와 같다**(WebGL 사전 확인·스타일 실패·시간 초과 분류 없음, 옛 `fallback`의 두 사유만). 주면 옛 `fallback`은 무시된다. `fallback`·`VWorldMapFallbackInfo`·`VWorldMapFallbackReason`은 `@deprecated`.
 - 코드는 minor에서 늘 수 있다 — `switch (code)`에는 `default` 분기(예: `retryable`로 고른 일반 문구)를 둔다. `data-vworld-map-error` 값을 읽을 때는 `isVWorldMapErrorCode`로 좁힌다.
-- `onError`는 MapLibre `error` 이벤트만 받는다(분류 여부와 무관하게 먼저 불린다). `webgl-unsupported`·`map-init-error`·`load-timeout`은 `onError`로 오지 않으니 기록이 필요하면 `errorFallback`이 그리는 컴포넌트의 effect에서 남긴다(render 중 부수효과 금지). 만료·잘못된 키의 401/403 **타일** 오류는 분류하지 않는다 — `onError` + `isVWorldTileError`로 본다.
+- `onError`는 대체 타일 경로의 오류와 MapLibre `error` 이벤트를 받는다(분류 여부와 무관하게 먼저 불린다). `webgl-unsupported`·`map-init-error`·`load-timeout`은 `onError`로 오지 않으니 기록이 필요하면 `errorFallback`이 그리는 컴포넌트의 effect에서 남긴다(render 중 부수효과 금지). 만료·잘못된 키의 401/403 **타일** 오류는 분류하지 않는다 — `onError` + `isVWorldTileError`로 본다.
 - 접근성은 소비자 몫이다: 라이브러리는 문구·ARIA·포커스를 넣지 않는다. 삽입과 동시에 읽히려면 `role="alert"`를 쓰거나, 지도 밖에 항상 있는 live region에 알린다. `retry()`하면 재시도 버튼이 사라지므로 포커스를 옮길 곳(지도 밖 요소, `onLoad`)을 정한다.
 - `loadTimeoutMs`는 지도를 만들 때 한 번 읽는다(값을 바꿔도 도는 시계는 다시 시작하지 않는다). 숨은 탭에서 돌아오면 남은 시간이 1초(또는 `loadTimeoutMs`)보다 짧아도 그만큼은 준다. `retry`는 같은 실패 동안 정체성이 안정적이다.
 - WebGL2 사전 확인(`isWebGL2Supported(doc?)`, 별도 export)은 effect 안에서 컨테이너의 `ownerDocument`로 돈다(SSR 안전, 탐침 context 즉시 해제). jsdom처럼 `canvas.getContext`가 없는 시험 환경에서 `errorFallback`을 쓰면 `webgl-unsupported`가 되니 `HTMLCanvasElement.prototype.getContext`를 대역으로 바꾼다.

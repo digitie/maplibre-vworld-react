@@ -234,3 +234,11 @@ test('normalizeAdminFeatureCollection은 OGC GeoJSON과 2D데이터 API 응답�
     /INCORRECT_KEY/,
   );
 });
+
+test('잘못된 선택 코드로 필터 없는 전체 경계 URL을 만들지 않는다', () => {
+  for (const build of [getVWorldOgcFeaturesUrl, getVWorldDataFeatureUrl]) {
+    const query = { apiKey: 'K', level: 'sigg' };
+    assert.throws(() => build({ ...query, codes: ["bad'code", ' '] }), /No valid/);
+    assert.equal(build({ ...query, codes: [] }), build(query));
+  }
+});

@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   VWorldMapView,
+  Marker,
+  type VWorldBasemapStatus,
   AdminBoundaryLayer,
   getVWorldOverseasSatelliteStyle,
   type MapLibreMap,
@@ -22,6 +24,10 @@ const API_KEY = import.meta.env.VITE_VWORLD_API_KEY || 'e2e-dummy-key';
 
 // eslint-disable-next-line react-refresh/only-export-components
 function ExtensionsRegressionApp() {
+  const outage = new URLSearchParams(location.search).get('outage');
+  const [transitions, setTransitions] = useState<string[]>([]);
+  const [status, setStatus] = useState<VWorldBasemapStatus>();
+  const [clicked, setClicked] = useState(false);
   const [layerType, setLayerType] = useState<VWorldLayerType>('Satellite');
   const [hybridOverlay, setHybridOverlay] = useState(false);
   const [hybridOpacity, setHybridOpacity] = useState(1);
@@ -77,6 +83,8 @@ function ExtensionsRegressionApp() {
         <button type="button" onClick={() => setSelectedCode('11680')}>
           Select 11680
         </button>
+        <span data-testid="transitions">{transitions.join(',')}</span>
+        {status?.status === 'degraded' && <button onClick={status.retry}>Retry</button>}
         <span data-testid="loaded-count">{loadedCount}</span>
         <span data-testid="selected-code">{selectedCode}</span>
         <span data-testid="last-error">{lastError}</span>
@@ -85,6 +93,11 @@ function ExtensionsRegressionApp() {
       <VWorldMapView
         apiKey={API_KEY}
         layerType={layerType}
+        onBasemapStatus={(event) => {
+          setStatus(event);
+          setTransitions((prev) => [...prev, event.status]);
+        }}
+        unsupportedTileFallback={outage === 'protocol' ? { label: '타일' } : undefined}
         mapStyle={overseasStyle}
         hybridOverlay={overseasMode ? undefined : hybridOverlay}
         hybridOpacity={overseasMode ? undefined : hybridOpacity}
@@ -99,7 +112,12 @@ function ExtensionsRegressionApp() {
           });
         }}
       >
-        {!overseasMode && (
+        {outage && (
+          <Marker lngLat={[127.0473, 37.5172]} onClick={() => setClicked(true)}>
+            <button data-testid="map-marker">{clicked ? 'Clicked' : 'Mark'}</button>
+          </Marker>
+        )}
+        {!outage && !overseasMode && (
           <AdminBoundaryLayer
             id="ext-admin"
             level="sigg"

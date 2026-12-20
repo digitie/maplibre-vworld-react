@@ -115,8 +115,15 @@ function clampLimit(limit: number | undefined): number {
 export function sanitizeAdminCodes(codes: string[] | undefined): string[] {
   if (!Array.isArray(codes)) return [];
   return codes
+    .filter((c) => typeof c === 'string')
     .map((c) => c.trim())
     .filter((c) => /^[A-Za-z0-9_-]+$/.test(c));
+}
+
+function selectionCodes(raw?: string[]): string[] {
+  const codes = sanitizeAdminCodes(raw);
+  if (raw?.length && !codes.length) throw new Error('No valid administrative codes');
+  return codes;
 }
 
 function formatBbox(bbox: [number, number, number, number]): string {
@@ -147,7 +154,7 @@ export function getVWorldOgcFeaturesUrl(options: AdminBoundaryQueryOptions): str
   if (options.bbox) {
     params.set('bbox', formatBbox(options.bbox));
   }
-  const codes = sanitizeAdminCodes(options.codes);
+  const codes = selectionCodes(options.codes);
   if (codes.length === 1) {
     params.set('filter', `${meta.codeField}='${codes[0]}'`);
     params.set('filter-lang', 'cql2-text');
@@ -191,7 +198,7 @@ export function getVWorldDataFeatureUrl(options: AdminBoundaryQueryOptions): str
   if (options.bbox) {
     params.set('geomFilter', `BOX(${formatBbox(options.bbox)})`);
   }
-  const codes = sanitizeAdminCodes(options.codes);
+  const codes = selectionCodes(options.codes);
   if (codes.length === 1) {
     params.set('attrFilter', `${meta.codeField}:=:${codes[0]}`);
   } else if (codes.length > 1) {

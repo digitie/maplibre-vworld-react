@@ -75,6 +75,38 @@ export function Map() {
 
 RN은 `VWorldMapView`(`hybridOverlay`/`hybridOpacity` 포함) 외에 `Marker` / `Popup` / `PlaceMarker` / `PriceMarker` / `WeatherMarker` / `RouteLine` / `PolygonArea` / `AdminBoundaryLayer` / `ClusterLayer`, 해외 위성영상 테마 빌더, 그리고 `redactVWorldUrl` / `isVWorldTileError` 헬퍼를 제공한다. 상세 사용법은 [docs/2026-12-19-vworld-extensions-guide.md](docs/2026-12-19-vworld-extensions-guide.md) 및 [SKILL.md](SKILL.md)를 참고한다.
 
+### 바탕지도 장애 감지와 복구 (web 1.2.0)
+
+`onBasemapStatus`를 지정하면 기본 스타일의 배경·위성·하이브리드 타일을 관찰한다.
+지도와 마커는 유지된다. 안내는 지도를 가리지 않도록 같은 컨테이너의 형제 요소로 둔다.
+
+```tsx
+import { useState } from 'react';
+import { VWorldMapView, type VWorldBasemapStatus } from 'vworld-map-web';
+
+function MapPanel({ apiKey }: { apiKey: string }) {
+  const [state, setState] = useState<VWorldBasemapStatus>();
+  return (
+    <div style={{ height: 400, position: 'relative' }}>
+      <VWorldMapView apiKey={apiKey} onBasemapStatus={setState} />
+      {state?.status === 'degraded' && (
+        <div role="status" style={{ position: 'absolute', top: 8, left: 8 }}>
+          바탕지도 서비스가 일시 중단되었습니다.
+          <button type="button" onClick={state.retry}>다시 불러오기</button>
+        </div>
+      )}
+    </div>
+  );
+}
+```
+
+- `degraded`·`ok` 전이 때만 한 번씩 알린다. `since`는 전이 시각(Unix 밀리초), `failures`는 해당 구간의 실패 수다. URL과 키는 전달하지 않는다.
+- 연속 8회 실패(`basemapFailureThreshold`) 또는 최근 30초(`basemapFailureWindowMs`) 동안 6건 이상 중 80% 이상 실패하면 장애로 본다. 연속 3회 성공하거나 구간의 절반 이상이 성공하면 해제한다. 장애 전 성공은 복구에 쓰지 않고 해제 후 10초간 재진입을 막는다.
+- 네트워크·이미지 디코딩 오류(공지 HTML 포함), 408·429·5xx를 센다. 401·403·404, 취소, 앱 소스, 직접 지정한 `mapStyle`은 제외한다. `unsupportedTileFallback`의 대체 이미지는 성공으로 세지 않는다. `onError`는 계속 사용할 수 있다.
+- `retry()`는 장애 중 해당 지도의 바탕지도만 갱신한다. 10초부터 최대 5분까지 대기 간격을 두 배씩 늘려 자동 재시도한다. 숨은 탭에서는 집계와 재시도를 멈춘다.
+- `vworld-map-core`·`vworld-map-web`·`vworld-map-rn`의 버전을 1.2.0으로 맞춘다. RN에 장애 콜백은 추가하지 않았다.
+- 행정구역 URL 빌더는 비어 있지 않은 `codes`에서 유효한 코드가 하나도 남지 않으면 예외를 낸다. 빈 목록과 생략은 코드 필터를 쓰지 않는다.
+
 ### 지도를 표시할 수 없을 때 — `errorFallback` (web 1.1.0)
 
 라이브러리는 실패를 작은 고정 코드 집합으로 분류만 하고, 문구·디자인은 소비자(예: kor-travel-common 공통 오버레이)가 맡는다.

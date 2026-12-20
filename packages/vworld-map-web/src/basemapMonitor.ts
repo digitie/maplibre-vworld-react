@@ -109,7 +109,8 @@ export function monitorBasemap(
   }
   function onError(event: ErrorEvent) {
     const tile = event as TileEvent;
-    if (nativeTile(tile) && tile.error?.name !== 'AbortError') record(false, tile.error?.status);
+    if (tile.error?.name === 'AbortError' || tile.error?.name === 'VWorldCoverageError') return;
+    if (nativeTile(tile)) record(false, tile.error?.status);
   }
 
   protocolMonitors.set(mapId, record);

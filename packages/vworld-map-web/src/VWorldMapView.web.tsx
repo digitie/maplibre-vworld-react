@@ -10,6 +10,7 @@ import {
   getVWorldTileUrl,
   redactVWorldUrl,
   registerVWorldProtocol,
+  observeRasterRequests,
   VWORLD_BASE_LAYER_ID,
   VWORLD_HYBRID_LAYER_ID,
   VWORLD_HYBRID_SOURCE_ID,
@@ -612,7 +613,7 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
         minZoom,
         maxZoom: effectiveMaxZoom,
         maxBounds,
-        transformRequest,
+        transformRequest: observeBasemap ? observeRasterRequests(transformRequest) : transformRequest,
       });
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
@@ -696,6 +697,7 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
       console.warn(`[VWorldMap] ${redactVWorldUrl(rawMessage)}`, redacted);
     };
     const handleError = (event: maplibregl.ErrorEvent) => {
+      if (event.error instanceof Error && event.error.name === 'VWorldCoverageError') return;
       const handler = onErrorRef.current;
       try {
         if (handler) {
@@ -809,8 +811,8 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   useEffect(() => {
     const map = store.getSnapshot().map;
     if (!map || !mapLoadedForEffects) return;
-    map.setTransformRequest(transformRequest ?? null);
-  }, [transformRequest, mapLoadedForEffects, store]);
+    map.setTransformRequest(observeBasemap ? observeRasterRequests(transformRequest) : transformRequest ?? null);
+  }, [transformRequest, observeBasemap, mapLoadedForEffects, store]);
 
   // Apply style changes (apiKey / layerType) to the existing map.
   useEffect(() => {

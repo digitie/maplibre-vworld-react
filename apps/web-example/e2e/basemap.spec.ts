@@ -69,3 +69,30 @@ test('앱이 추가한 타일만 실패하면 바탕지도 장애를 알리지 �
   expect(failures).toBeGreaterThanOrEqual(6);
   await expect(page.getByTestId('transitions')).toBeEmpty();
 });
+
+test('장애 중 지도 유형 교체는 복구와 구별하며 새 지도의 재시도만 작동한다', async ({ page }) => {
+  let online = false;
+  await page.route('https://api.vworld.kr/req/wmts/**', (route) =>
+    route.fulfill(online && route.request().url().includes('/Base/') ? { contentType: 'image/png', body: png, headers } : { status: 500, headers }));
+  await page.goto('/extensions-regression.html?outage=protocol');
+  const transitions = page.getByTestId('transitions');
+  await expect(transitions).toHaveText('degraded');
+  await expect(page.getByTestId('map-marker')).toBeVisible();
+  online = true;
+  await page.getByRole('button', { name: 'Switch Basemap' }).click();
+  await expect(transitions).toHaveText('degraded,disposed');
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await expect(retry).toHaveCount(0);
+  await page.waitForFunction(() => {
+    const map = window.__extMap;
+    const source = map?.getStyle()?.sources?.['vworld-base'];
+    return source?.type === 'raster' && source.tiles?.[0]?.includes('/Base/') && map?.areTilesLoaded();
+  });
+  online = false;
+  await page.evaluate(() => window.__extMap!.refreshTiles('vworld-base'));
+  await expect(transitions).toHaveText('degraded,disposed,degraded');
+  await page.waitForFunction(() => window.__extMap!.areTilesLoaded());
+  online = true;
+  await retry.click();
+  await expect(transitions).toHaveText('degraded,disposed,degraded,ok');
+});

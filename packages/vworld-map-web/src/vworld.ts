@@ -69,6 +69,50 @@ async function getFallbackImageData(imageUrl: string | null, label: string | nul
   return data;
 }
 
+async function outsideCoverage(response: Response): Promise<boolean> {
+  if (!response.headers.get('content-type')?.toLowerCase().includes('xml')) return false;
+  const body = await response.text();
+  if (body.includes('ExceptionReport') && body.includes('서비스 제공영역이 아닙니다')) return true;
+  throw new Error('VWorld returned an unexpected XML tile response');
+}
+
+// 일반 경로는 MapLibre가 디코딩한다. 원본 응답이 사라지기 전에 제공 범위 밖
+// XML만 구별한다. 두 번째 요청을 보내거나 대체 이미지를 성공으로 세지 않는다.
+const rasterProtocol: AddProtocolAction = async (params, controller) => {
+  const url = params.url.replace(/^vworld-raster:/, 'https:');
+  const { headers, credentials, cache, referrerPolicy } = params;
+  const response = await fetch(url, { headers, credentials, cache, referrerPolicy, signal: controller.signal });
+  if (!response.ok) {
+    throw Object.assign(new Error('VWorld tile request failed'), { status: response.status });
+  }
+  if (await outsideCoverage(response)) {
+    throw Object.assign(new Error('VWorld tile outside coverage'), { name: 'VWorldCoverageError' });
+  }
+  return {
+    data: await response.arrayBuffer(),
+    cacheControl: response.headers.get('cache-control') ?? undefined,
+    expires: response.headers.get('expires') ?? undefined,
+  };
+};
+
+export function observeRasterRequests(
+  transform: maplibregl.RequestTransformFunction | undefined,
+): maplibregl.RequestTransformFunction {
+  registerVWorldProtocol();
+  return (url, type) => {
+    const request = transform?.(url, type);
+    if (type !== 'Tile' ||
+        !/^https:\/\/api\.vworld\.kr\/req\/wmts\/1\.0\.0\/[^/]+\/(Base|Satellite|Hybrid|white|midnight)\/\d+\/\d+\/\d+\.(png|jpeg)$/.test(url)) {
+      return request;
+    }
+    const wrap = (params: maplibregl.RequestParameters = { url }) =>
+      params.url === url && (!params.method || params.method === 'GET')
+        ? { ...params, url: url.replace(/^https:/, 'vworld-raster:') }
+        : params;
+    return request instanceof Promise ? request.then(wrap) : wrap(request);
+  };
+}
+
 const vworldProtocolHandler: AddProtocolAction = async (params, abortController) => {
   const { url: realUrl, fallbackUrl, label, mapId } = parseVWorldTileRequest(params.url);
 
@@ -83,20 +127,11 @@ const vworldProtocolHandler: AddProtocolAction = async (params, abortController)
       throw new Error(`HTTP error ${response.status}: ${response.statusText}`);
     }
 
-    // VWorld returns a successful XML OWS exception for tiles outside its
-    // Korean coverage.  Passing that XML through makes MapLibre report a
-    // raster decode failure, even though the visible Korean tiles are fine.
-    // Treat only this documented coverage response as a benign fallback;
-    // other XML responses still reach the error path below.
-    const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
-    if (contentType.includes('xml')) {
-      const body = await response.text();
-      if (body.includes('ExceptionReport') && body.includes('서비스 제공영역이 아닙니다')) {
-        return { data: await getFallbackImageData(fallbackUrl, label) };
-      }
-      reason = 'xml';
-      throw new Error('VWorld returned an unexpected XML tile response');
+    reason = 'xml';
+    if (await outsideCoverage(response)) {
+      return { data: await getFallbackImageData(fallbackUrl, label) };
     }
+    reason = 'network';
     // 대체 이미지와 정상 타일의 MapLibre 완료 이벤트는 동일하다.
     // 감지 중에는 원본만 여기서 디코딩하고 결과를 MapLibre에 그대로 넘긴다.
     if (monitor) {
@@ -143,6 +178,7 @@ export function registerVWorldProtocol(): void {
   if (vworldProtocolRegistered || typeof window === 'undefined') return;
   vworldProtocolRegistered = true;
   maplibregl.addProtocol('vworld', vworldProtocolHandler);
+  maplibregl.addProtocol('vworld-raster', rasterProtocol);
 }
 
 /**

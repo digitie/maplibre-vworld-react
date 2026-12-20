@@ -15,12 +15,15 @@ import {
   VWORLD_HYBRID_SOURCE_ID,
   type VWorldLayerType,
 } from './vworld.js';
+import { isBasemapTile, monitorBasemap } from './basemapMonitor.js';
 import { MapStore } from './store/mapStore.js';
 import { MapStoreContext, useEvent, useMapLoaded } from './store/hooks.js';
 import { VWorldApiContext } from './vworldApiContext.js';
 import {
   clampOpacity,
   isRetryableMapError,
+  type BasemapDetectionOptions,
+  type VWorldBasemapStatus,
   type VWorldMapErrorCode,
   type VWorldMapErrorState,
 } from 'vworld-map-core';
@@ -71,7 +74,9 @@ export interface MapInteractionContext {
  * are passed through unchanged so consumers can read MapLibre-typed fields
  * without unwrapping a custom envelope.
  */
-export interface VWorldMapViewProps {
+export interface VWorldMapViewProps extends BasemapDetectionOptions {
+  /** 엔진 바탕지도 장애·복구 전이. 사용자 mapStyle은 제외한다. */
+  onBasemapStatus?: (state: VWorldBasemapStatus) => void;
   /**
    * VWorld API Key. If empty or whitespace-only, {@link VWorldMapViewProps.fallback}
    * is rendered instead of mounting MapLibre unless mapStyle is provided.
@@ -395,6 +400,9 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   onZoomEnd,
   onIdle,
   onError,
+  onBasemapStatus,
+  basemapFailureThreshold,
+  basemapFailureWindowMs,
   transformRequest,
   fallback,
   errorFallback,
@@ -435,8 +443,12 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
   const stableOnZoomEnd = useEvent(onZoomEnd);
   const stableOnIdle = useEvent(onIdle);
 
+  const observeBasemap = !!onBasemapStatus && mapStyle === undefined;
+  const reportBasemap = useEvent(onBasemapStatus);
+  const observingRef = useRef(observeBasemap);
   const onErrorRef = useRef(onError);
   useLayoutEffect(() => {
+    observingRef.current = observeBasemap;
     onErrorRef.current = onError;
   });
 
@@ -695,7 +707,9 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
           handler(event);
           return;
         }
-        logMapError(event);
+        if (!observingRef.current || !isBasemapTile(event)) {
+          logMapError(event);
+        }
       } finally {
         if (
           !loaded &&
@@ -749,6 +763,15 @@ export const VWorldMapView: React.FC<VWorldMapViewProps> = ({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shouldMountMap, mountAttempt]);
+
+  useEffect(() => {
+    if (!observeBasemap || !shouldMountMap) return;
+    const map = store.getSnapshot().map;
+    if (!map) return;
+    return monitorBasemap(map, mapId, containerRef.current?.ownerDocument ?? document,
+      { basemapFailureThreshold, basemapFailureWindowMs }, reportBasemap);
+  }, [store, shouldMountMap, mountAttempt, observeBasemap, mapId, reportBasemap,
+    basemapFailureThreshold, basemapFailureWindowMs]);
 
   // Built-in controls are added in dedicated effects (not the one-shot mount
   // effect) so toggling the `navigation` / `geolocate` / `scale` props after

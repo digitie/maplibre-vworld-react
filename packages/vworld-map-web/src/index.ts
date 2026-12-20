@@ -69,6 +69,7 @@ export {
   isRetryableMapError,
   isVWorldMapErrorCode,
   VWORLD_MAP_ERROR_CODES,
+  type VWorldBasemapStatus,
   type VWorldMapErrorCode,
   type VWorldMapErrorState,
 } from 'vworld-map-core';

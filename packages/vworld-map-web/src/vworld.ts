@@ -17,6 +17,7 @@ import {
   type VWorldOverseasSatelliteCategory,
   type VWorldOverseasSatelliteOptions,
 } from 'vworld-map-core';
+import { protocolMonitors } from './basemapMonitor.js';
 import { parseVWorldTileRequest } from './vworldTileRequest.js';
 
 let vworldProtocolRegistered = false;
@@ -71,9 +72,12 @@ async function getFallbackImageData(imageUrl: string | null, label: string | nul
 const vworldProtocolHandler: AddProtocolAction = async (params, abortController) => {
   const { url: realUrl, fallbackUrl, label, mapId } = parseVWorldTileRequest(params.url);
 
+  const monitor = mapId ? protocolMonitors.get(mapId) : undefined;
+  let status: number | undefined;
   try {
     const response = await fetch(realUrl, { signal: abortController.signal });
     if (!response.ok) {
+      status = response.status;
       throw new Error(`HTTP error ${response.status}: ${response.statusText}`);
     }
 
@@ -90,10 +94,26 @@ const vworldProtocolHandler: AddProtocolAction = async (params, abortController)
       }
       throw new Error('VWorld returned an unexpected XML tile response');
     }
+    // 대체 이미지와 정상 타일의 MapLibre 완료 이벤트는 동일하다.
+    // 감지 중에는 원본만 여기서 디코딩하고 결과를 MapLibre에 그대로 넘긴다.
+    if (monitor) {
+      const blob = await response.blob();
+      let data: ImageBitmap | HTMLImageElement;
+      if (typeof createImageBitmap === 'function') {
+        data = await createImageBitmap(blob);
+      } else {
+        data = new Image();
+        data.src = URL.createObjectURL(blob);
+        try { await data.decode(); } finally { URL.revokeObjectURL(data.src); }
+      }
+      if (!abortController.signal.aborted) monitor(true);
+      return { data };
+    }
     const data = await response.arrayBuffer();
     return { data };
   } catch (error: unknown) {
     if (abortController.signal.aborted) throw error;
+    monitor?.(false, status);
     
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('vworld-tile-error', { 

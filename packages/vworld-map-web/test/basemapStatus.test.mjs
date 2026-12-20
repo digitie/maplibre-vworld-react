@@ -22,3 +22,13 @@ test('연속 실패는 비율과 독립적이며 창 밖 표본은 복구 비율
   assert.equal(sample(false, 101), undefined);
   assert.equal(sample(true, 102).status, 'ok');
 });
+
+test('장애 전 성공 표본이 복구로 집계되지 않는다', () => {
+  const sample = createBasemapDetector();
+  for (let i = 0; i < 30; i++) sample(true, 0);
+  for (let i = 0; i < 7; i++) sample(false, 1);
+  assert.equal(sample(false, 1).status, 'degraded');
+  assert.equal(sample(true, 2), undefined);
+  assert.equal(sample(true, 3), undefined);
+  assert.equal(sample(true, 4).status, 'ok');
+});

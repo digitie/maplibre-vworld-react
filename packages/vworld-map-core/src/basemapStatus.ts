@@ -22,7 +22,7 @@ export function createBasemapDetector(options: BasemapDetectionOptions = {}) {
   let cooldownUntil = -Infinity;
   let streak = 0;
   let failures = 0;
-  const samples: { at: number; ok: boolean }[] = [];
+  let samples: { at: number; ok: boolean }[] = [];
 
   return (ok: boolean, now = Date.now()): Omit<VWorldBasemapStatus, 'retry'> | undefined => {
     if (now < cooldownUntil) return;
@@ -40,10 +40,14 @@ export function createBasemapDetector(options: BasemapDetectionOptions = {}) {
       return;
     }
     degraded = !degraded;
-    // 진입 직후 한 번의 성공으로 복구되지 않도록 실패 표본은 유지한다.
-    const event = { status: degraded ? 'degraded' as const : 'ok' as const, since: now, failures };
+    // 장애 전 정상 타일은 복구 근거가 아니다. 진입 시 실패 표본만 유지한다.
+    const event: Omit<VWorldBasemapStatus, 'retry'> = {
+      status: degraded ? 'degraded' : 'ok', since: now, failures,
+    };
     streak = 0;
-    if (!degraded) {
+    if (degraded) {
+      samples = samples.filter((s) => !s.ok);
+    } else {
       samples.length = 0;
       failures = 0;
     }

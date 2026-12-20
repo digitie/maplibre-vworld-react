@@ -71,3 +71,24 @@ test.describe('VWorld Live API E2E', () => {
     expect(pageErrors).toEqual([]);
   });
 });
+
+for (const mode of ['native', 'protocol']) {
+  test(`실제 타일 로드 후 연결 단절과 복구 (${mode})`, async ({ page, context }) => {
+    test.skip(!LIVE_ENABLED, 'VWorld 라이브 키 필요');
+    // 브라우저 캐시에서 타일을 꺼내면 오프라인 전환을 확인할 수 없다.
+    await page.route('https://api.vworld.kr/req/wmts/**', (route) => route.continue());
+    await page.goto('/extensions-regression.html?outage=' + mode);
+    await expect(page.getByTestId('map-marker')).toBeVisible({ timeout: 15_000 });
+    const transitions = page.getByTestId('transitions');
+    await expect(transitions).toBeEmpty();
+    await context.setOffline(true);
+    try {
+      await page.evaluate(() => window.__extMap!.refreshTiles('vworld-base'));
+      await expect(transitions).toHaveText('degraded');
+      await page.waitForFunction(() => window.__extMap!.areTilesLoaded());
+    } finally {
+      await context.setOffline(false);
+    }
+    await expect(transitions).toHaveText('degraded,ok', { timeout: 18_000 });
+  });
+}

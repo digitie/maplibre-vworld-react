@@ -1,5 +1,6 @@
 import type { ErrorEvent, Map as MapLibreMap, MapSourceDataEvent, RasterTileSource } from 'maplibre-gl';
 import {
+  BASEMAP_COOLDOWN_MS,
   createBasemapDetector,
   VWORLD_BASE_SOURCE_ID,
   VWORLD_HYBRID_SOURCE_ID,
@@ -39,6 +40,7 @@ export function monitorBasemap(
 ): () => void {
   const sample = createBasemapDetector(options);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let cooldownUntil = 0;
   let delay = 10_000;
   let degraded = false;
   let disposed = false;
@@ -55,7 +57,17 @@ export function monitorBasemap(
 
   function schedule() {
     clearTimeout(timer);
-    if (disposed || !degraded || doc.hidden) return;
+    if (disposed || doc.hidden) return;
+    if (!degraded) {
+      if (cooldownUntil) {
+        timer = setTimeout(() => {
+          if (disposed || doc.hidden) return;
+          cooldownUntil = 0;
+          record();
+        }, Math.max(0, cooldownUntil - Date.now()));
+      }
+      return;
+    }
     timer = setTimeout(() => {
       retry();
       delay = Math.min(300_000, delay * 2);
@@ -63,12 +75,13 @@ export function monitorBasemap(
     }, delay);
   }
 
-  function record(ok: boolean, status?: number) {
+  function record(ok?: boolean, status?: number) {
     if (disposed || doc.hidden) return;
     if (status && status < 500 && status !== 408 && status !== 429) return;
     const transition = sample(ok);
     if (!transition) return;
     degraded = transition.status === 'degraded';
+    cooldownUntil = degraded ? 0 : transition.since + BASEMAP_COOLDOWN_MS;
     delay = 10_000;
     schedule();
     // eslint-disable-next-line no-console
@@ -85,8 +98,11 @@ export function monitorBasemap(
   }
 
   function nativeTile(event: TileEvent) {
-    return isBasemapTile(event) && !event.tile?.aborted &&
-      !event.source?.tiles?.[0].startsWith('vworld://');
+    if (!isBasemapTile(event) || event.tile?.aborted || !event.sourceId) return false;
+    const template = event.source?.tiles?.[0];
+    // 스타일 교체 중 같은 ID를 쓰는 이전 소스의 완료 이벤트는 버린다.
+    return !!template && !template.startsWith('vworld://') &&
+      map.getSource<RasterTileSource>(event.sourceId)?.tiles?.[0] === template;
   }
   function onData(event: MapSourceDataEvent) {
     if (event.tile?.state === 'loaded' && nativeTile(event as TileEvent)) record(true);

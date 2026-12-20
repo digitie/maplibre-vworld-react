@@ -15,6 +15,8 @@ export interface BasemapDetectionOptions {
   basemapFailureWindowMs?: number;
 }
 
+export const BASEMAP_COOLDOWN_MS = 10_000;
+
 /** 지도 인스턴스마다 하나씩 생성한다. 전이가 없으면 undefined를 반환한다. */
 export function createBasemapDetector(options: BasemapDetectionOptions = {}) {
   const { basemapFailureThreshold: threshold = 8, basemapFailureWindowMs: windowMs = 30_000 } = options;
@@ -24,21 +26,30 @@ export function createBasemapDetector(options: BasemapDetectionOptions = {}) {
   let cooldownUntil = -Infinity;
   let streak = 0;
   let failures = 0;
+  let head = 0;
   let samples: { at: number; ok: boolean }[] = [];
 
-  return (ok: boolean, now = Date.now()): Omit<VWorldBasemapStatus, 'retry'> | undefined => {
-    if (now < cooldownUntil) return;
-    while (samples.length && samples[0].at <= now - span) {
-      if (!samples.shift()!.ok) failures--;
+  // 표본 없이 호출하면 재진입 대기 중에 쌓인 실패를 다시 판정한다.
+  return (ok?: boolean, now = Date.now()): Omit<VWorldBasemapStatus, 'retry'> | undefined => {
+    while (head < samples.length && samples[head].at <= now - span) {
+      if (!samples[head++].ok) failures--;
     }
-    samples.push({ at: now, ok });
-    if (!ok) failures++;
-    streak = ok === degraded ? streak + 1 : 0;
-    const ratio = failures / samples.length;
+    if (head > 256 && head * 2 >= samples.length) {
+      samples = samples.slice(head);
+      head = 0;
+    }
+    if (ok !== undefined) {
+      samples.push({ at: now, ok });
+      if (!ok) failures++;
+      streak = ok === degraded ? streak + 1 : 0;
+    }
+    const count = samples.length - head;
+    if (now < cooldownUntil || !count || !streak) return;
+    const ratio = failures / count;
     if (degraded) {
-      if (!ok || (streak < 3 && ratio > 0.5)) return;
-      cooldownUntil = now + 10_000;
-    } else if (ok || (streak < limit && (samples.length < 6 || ratio < 0.8))) {
+      if (streak < 3 && ratio > 0.5) return;
+      cooldownUntil = now + BASEMAP_COOLDOWN_MS;
+    } else if (streak < limit && (count < 6 || ratio < 0.8)) {
       return;
     }
     degraded = !degraded;
@@ -48,11 +59,12 @@ export function createBasemapDetector(options: BasemapDetectionOptions = {}) {
     };
     streak = 0;
     if (degraded) {
-      samples = samples.filter((s) => !s.ok);
+      samples = samples.slice(head).filter((s) => !s.ok);
     } else {
       samples.length = 0;
       failures = 0;
     }
+    head = 0;
     return event;
   };
 }

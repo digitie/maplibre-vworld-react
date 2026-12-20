@@ -482,3 +482,24 @@ test('지도 유형·감지기 교체는 이전 장애를 해제하고 늦은 �
   assert.equal(events[7].status, 'disposed');
   assert.equal(protocolMonitors.size, 0);
 });
+
+test('지도 교체 전 실패 다섯 번과 지연된 원본 응답은 새 지도의 표본에 섞이지 않는다', async () => {
+  globalThis.document = new EventTarget();
+  const events = [];
+  const props = { apiKey: 'sample', onBasemapStatus: (e) => events.push(e.status), onError() {} };
+  await render(props);
+  const map = instances[0];
+  let source = map.options.style.sources['vworld-base'];
+  map.getSource = () => source;
+  map.setStyle = (style) => { source = style.sources['vworld-base']; };
+  await act(async () => map.finishLoad());
+  const fail = (s) => map.fire('error', { sourceId: 'vworld-base', source: s, tile: {}, error: { status: 500 } });
+  const old = source;
+  for (let i = 0; i < 5; i++) fail(old);
+  await rerender({ ...props, layerType: 'Satellite' });
+  for (let i = 0; i < 6; i++) fail(old);
+  for (let i = 0; i < 5; i++) fail(source);
+  assert.deepEqual(events, ['disposed']);
+  fail(source);
+  assert.deepEqual(events, ['disposed', 'degraded']);
+});
